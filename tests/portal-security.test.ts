@@ -611,6 +611,65 @@ async function run() {
       assert.equal(assigned.body.record.assignedWorkspaceId, wsAId);
     });
 
+    await test('Company self-registration opens private two-way thread with AGW and isolates other clients', async () => {
+      const reg = await api('POST', '/register-company', 'stranger', {
+        companyName: 'New Client Studio',
+        brandName: 'Client Studio',
+        contactName: 'Taylor',
+        introMessage: 'PrivateHelloMessage777',
+      });
+      assert.equal(reg.status, 201);
+      const newWsId = reg.body.workspace.id;
+      assert(newWsId);
+      assert.equal(reg.body.initialMessage.content, 'PrivateHelloMessage777');
+
+      // AGW owner immediately sees the company in /inbox with 1 unread message
+      const ownerInbox = await api('GET', '/inbox', 'owner');
+      assert.equal(ownerInbox.status, 200);
+      const ownerThread = ownerInbox.body.threads.find((t: any) => t.workspace.id === newWsId);
+      assert(ownerThread);
+      assert.equal(ownerThread.unreadCount, 1);
+
+      // Client A cannot see or access the new company's inbox or messages
+      const clientAInbox = await api('GET', '/inbox', 'clientA');
+      assert.equal(clientAInbox.body.threads.some((t: any) => t.workspace.id === newWsId), false);
+      const clientARead = await api('GET', `/workspaces/${newWsId}/messages`, 'clientA');
+      assert.equal(clientARead.status, 403);
+      const clientASend = await api('POST', `/workspaces/${newWsId}/messages`, 'clientA', {
+        content: 'Unauthorized intrusion',
+      });
+      assert.equal(clientASend.status, 403);
+
+      // Owner reads & replies + sends a video room invite
+      const ownerRead = await api('POST', `/workspaces/${newWsId}/messages/read`, 'owner');
+      assert.equal(ownerRead.status, 200);
+      assert.equal(ownerRead.body.updated, 1);
+
+      const ownerReply = await api('POST', `/workspaces/${newWsId}/messages`, 'owner', {
+        content: 'Welcome aboard from AGW!',
+        kind: 'message',
+      });
+      assert.equal(ownerReply.status, 201);
+      assert.equal(ownerReply.body.message.senderType, 'agw_staff');
+
+      const ownerCall = await api('POST', `/workspaces/${newWsId}/messages`, 'owner', {
+        content: 'Hop into our call',
+        kind: 'room_invite',
+        roomId: 'Room-agw-1122',
+      });
+      assert.equal(ownerCall.status, 201);
+      assert.equal(ownerCall.body.message.roomId, 'Room-agw-1122');
+
+      // Registering client sees all 3 messages in their thread
+      const clientMsgs = await api('GET', `/workspaces/${newWsId}/messages`, 'stranger');
+      assert.equal(clientMsgs.status, 200);
+      assert.equal(clientMsgs.body.messages.length, 3);
+
+      // Private message body must never appear in audit logs
+      const audit = await api('GET', '/admin/audit?limit=100', 'owner');
+      assert.equal(JSON.stringify(audit.body.events).includes('PrivateHelloMessage777'), false);
+    });
+
     console.log(`\nALL ${passed} SECURITY & ISOLATION TESTS PASSED`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

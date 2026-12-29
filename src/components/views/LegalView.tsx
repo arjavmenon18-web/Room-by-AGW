@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useMeeting } from '../../context/MeetingContext';
+import { AgwEmblem } from '../AgwEmblem';
 
 interface LegalViewProps {
   page: 'privacy' | 'terms';
@@ -341,7 +342,7 @@ export const LegalView: React.FC<LegalViewProps> = ({ page }) => {
 
       <footer className={`max-w-3xl w-full mx-auto px-6 py-8 text-[11px] border-t flex items-center justify-between select-none ${dividerClass} ${mutedClass}`}>
         <span className="font-serif text-sm tracking-tight">ROOM</span>
-        <span className="font-mono text-[10px] tracking-widest uppercase opacity-60">AGW</span>
+        <AgwEmblem className="h-5 w-auto opacity-80" />
       </footer>
     </div>
   );

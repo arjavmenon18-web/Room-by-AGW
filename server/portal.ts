@@ -26,6 +26,7 @@ import type {
   ClientFacingAnnouncement,
   DeliverableVersion,
   EmergencyAccessGrant,
+  InboxThreadSummary,
   LegacyQuarantineRecord,
   LifecycleStatus,
   OnboardingRequest,
@@ -36,6 +37,7 @@ import type {
   PortalInvitation,
   PortalMeResponse,
   PortalMembership,
+  PortalMessage,
   PortalNotification,
   PortalOrganization,
   PortalProject,
@@ -209,6 +211,7 @@ interface PortalStoreState {
   workRequests: WorkRequest[];
   announcements: PortalAnnouncement[];
   announcementReplies: AnnouncementReply[];
+  messages: PortalMessage[];
   emergencyGrants: EmergencyAccessGrant[];
   auditEvents: AuditEvent[];
   notifications: PortalNotification[];
@@ -228,6 +231,7 @@ function emptyState(): PortalStoreState {
     workRequests: [],
     announcements: [],
     announcementReplies: [],
+    messages: [],
     emergencyGrants: [],
     auditEvents: [],
     notifications: [],
@@ -402,6 +406,31 @@ export class PortalStore {
     user.platformRole = 'platform_owner';
     user.isStaff = true;
     user.updatedAt = new Date().toISOString();
+
+    // Explicitly assign owner to any self-registered client inquiry spaces created before owner bootstrap
+    for (const ws of this.state.workspaces) {
+      const hasStaff = this.state.memberships.some(
+        (m) => m.workspaceId === ws.id && m.actorType === 'agw_staff' && m.status === 'active'
+      );
+      if (!hasStaff) {
+        this.state.memberships.push({
+          id: makeId('mem'),
+          userId: user.id,
+          userEmail: user.email,
+          userDisplayName: user.displayName,
+          scopeType: 'workspace',
+          scopeId: ws.id,
+          workspaceId: ws.id,
+          organizationId: ws.organizationId,
+          actorType: 'agw_staff',
+          role: 'account_lead',
+          status: 'active',
+          grantedBy: user.id,
+          createdAt: user.updatedAt,
+        });
+      }
+    }
+
     this.recordAudit({
       actorId: user.id,
       actorEmail: user.email,
@@ -2030,6 +2059,294 @@ export class PortalStore {
   getNotifications(actor: VerifiedActor): PortalNotification[] {
     const user = this.assertActiveUser(actor);
     return this.state.notifications.filter((n) => n.recipientUserId === user.id).slice(0, 50);
+  }
+
+  // ------------------------------------------------------------------
+  // Direct Company Registration & Two-Way Client <-> AGW Messaging
+  // ------------------------------------------------------------------
+
+  /**
+   * Lets a signed-in company immediately register its private client space
+   * and start talking directly with Armen GlobalWorks inside an isolated thread.
+   */
+  registerCompany(
+    actor: VerifiedActor,
+    input: {
+      companyName: string;
+      brandName?: string;
+      contactName?: string;
+      introMessage?: string;
+    }
+  ): {
+    organization: PortalOrganization;
+    brand: PortalBrand;
+    workspace: PortalWorkspace;
+    initialMessage: PortalMessage | null;
+  } {
+    const user = this.assertActiveUser(actor);
+    const companyName = sanitizeText(input.companyName, 120);
+    if (!companyName) {
+      throw new PortalError(400, 'INVALID_COMPANY', 'Company name is required.');
+    }
+    const brandName = sanitizeText(input.brandName, 120) || companyName;
+    const contactName = sanitizeText(input.contactName, 120) || user.displayName;
+    const introMessage = sanitizeText(input.introMessage, 4000);
+
+    if (contactName && user.displayName !== contactName) {
+      user.displayName = contactName;
+    }
+
+    const now = new Date().toISOString();
+    const org: PortalOrganization = {
+      id: makeId('org'),
+      name: companyName,
+      slug: slugify(companyName),
+      primaryContactEmail: user.email,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const workspaceId = makeId('ws');
+    const brandId = makeId('brd');
+    const workspace: PortalWorkspace = {
+      id: workspaceId,
+      kind: 'client_brand',
+      organizationId: org.id,
+      brandId,
+      name: brandName,
+      status: 'active',
+      clientInternalDiscussionEnabled: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const brand: PortalBrand = {
+      id: brandId,
+      organizationId: org.id,
+      workspaceId,
+      name: brandName,
+      slug: slugify(brandName),
+      status: 'active',
+      description: introMessage ? introMessage.slice(0, 240) : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.state.organizations.push(org);
+    this.state.workspaces.push(workspace);
+    this.state.brands.push(brand);
+
+    // Client who registered owns client_admin inside ONLY their own workspace
+    this.state.memberships.push({
+      id: makeId('mem'),
+      userId: user.id,
+      userEmail: user.email,
+      userDisplayName: contactName,
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      workspaceId,
+      organizationId: org.id,
+      actorType: 'client',
+      role: 'client_admin',
+      status: 'active',
+      grantedBy: user.id,
+      createdAt: now,
+    });
+
+    // Explicitly assign the active AGW platform owner as initial account_lead for this inquiry thread
+    const owner = this.state.users.find(
+      (u) => u.platformRole === 'platform_owner' && u.status === 'active'
+    );
+    if (owner && owner.id !== user.id) {
+      this.state.memberships.push({
+        id: makeId('mem'),
+        userId: owner.id,
+        userEmail: owner.email,
+        userDisplayName: owner.displayName,
+        scopeType: 'workspace',
+        scopeId: workspaceId,
+        workspaceId,
+        organizationId: org.id,
+        actorType: 'agw_staff',
+        role: 'account_lead',
+        status: 'active',
+        grantedBy: user.id,
+        createdAt: now,
+      });
+      this.notify({
+        recipientUserId: owner.id,
+        workspaceId,
+        kind: 'message',
+        title: `New company registered: ${brandName}`,
+        targetRoute: `/portal?workspace=${workspaceId}`,
+      });
+    }
+
+    let initialMessage: PortalMessage | null = null;
+    if (introMessage) {
+      initialMessage = {
+        id: makeId('msg'),
+        workspaceId,
+        senderId: user.id,
+        senderName: contactName,
+        senderAvatar: user.avatar,
+        senderType: 'client',
+        content: introMessage,
+        kind: 'message',
+        createdAt: now,
+        readBy: [user.id],
+      };
+      this.state.messages.push(initialMessage);
+    }
+
+    this.recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'company.register',
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      targetType: 'workspace',
+      targetId: workspaceId,
+      outcome: 'allow',
+      summary: `Registered company "${companyName}" and opened private communication space.`,
+    });
+
+    this.persist();
+    return { organization: org, brand, workspace, initialMessage };
+  }
+
+  getInbox(actor: VerifiedActor): InboxThreadSummary[] {
+    const user = this.assertActiveUser(actor);
+    const threads: InboxThreadSummary[] = [];
+
+    for (const ws of this.state.workspaces) {
+      const access = this.resolveWorkspaceAccess(user, ws.id);
+      if (!access || !access.capabilities.includes('messages:read')) continue;
+
+      const wsMessages = this.state.messages.filter((m) => m.workspaceId === ws.id);
+      const last = wsMessages.length > 0 ? wsMessages[wsMessages.length - 1] : null;
+      const unreadCount = wsMessages.filter(
+        (m) => m.senderId !== user.id && !m.readBy.includes(user.id)
+      ).length;
+
+      threads.push({
+        workspace: access.workspace,
+        brand: access.brand,
+        organizationName: access.organization.name,
+        contactEmail: access.organization.primaryContactEmail,
+        role: access.role,
+        actorType: access.actorType,
+        capabilities: access.capabilities,
+        isEmergencyAccess: access.isEmergencyAccess,
+        lastMessage: last
+          ? {
+              id: last.id,
+              senderName: last.senderName,
+              senderType: last.senderType,
+              content: last.content,
+              kind: last.kind,
+              createdAt: last.createdAt,
+            }
+          : null,
+        unreadCount,
+        messageCount: wsMessages.length,
+        updatedAt: last?.createdAt || access.workspace.updatedAt,
+      });
+    }
+
+    threads.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+    return threads;
+  }
+
+  listMessages(actor: VerifiedActor, workspaceId: string): PortalMessage[] {
+    this.assertWorkspaceCapability(actor, workspaceId, 'messages:read');
+    return this.state.messages.filter((m) => m.workspaceId === workspaceId);
+  }
+
+  sendMessage(
+    actor: VerifiedActor,
+    workspaceId: string,
+    input: { content: string; kind?: 'message' | 'room_invite'; roomId?: string }
+  ): PortalMessage {
+    const { user, access } = this.assertWorkspaceCapability(actor, workspaceId, 'messages:send');
+    const kind = input.kind === 'room_invite' ? 'room_invite' : 'message';
+    const roomId = kind === 'room_invite' ? sanitizeText(input.roomId, 80) : undefined;
+    const rawContent = sanitizeText(input.content, 4000);
+    const content = rawContent || (kind === 'room_invite' && roomId ? `Started a live video room (${roomId}).` : '');
+
+    if (!content) {
+      throw new PortalError(400, 'EMPTY_MESSAGE', 'Message cannot be empty.');
+    }
+    if (kind === 'room_invite' && !roomId) {
+      throw new PortalError(400, 'INVALID_ROOM', 'Room code is required for a room invite.');
+    }
+
+    const now = new Date().toISOString();
+    const senderType: 'client' | 'agw_staff' = access.actorType === 'client' ? 'client' : 'agw_staff';
+    const message: PortalMessage = {
+      id: makeId('msg'),
+      workspaceId,
+      senderId: user.id,
+      senderName: user.displayName,
+      senderAvatar: user.avatar,
+      senderType,
+      content,
+      kind,
+      roomId,
+      createdAt: now,
+      readBy: [user.id],
+    };
+
+    this.state.messages.push(message);
+    access.workspace.updatedAt = now;
+
+    // Notify opposite side members inside this workspace only
+    const recipients = this.state.memberships.filter(
+      (m) =>
+        m.workspaceId === workspaceId &&
+        m.status === 'active' &&
+        m.userId !== user.id
+    );
+    for (const r of recipients) {
+      this.notify({
+        recipientUserId: r.userId,
+        workspaceId,
+        kind: kind === 'room_invite' ? 'meeting' : 'message',
+        title:
+          kind === 'room_invite'
+            ? `${user.displayName} invited you to a live ROOM call`
+            : `New message in ${access.brand.name}`,
+        targetRoute: `/portal?workspace=${workspaceId}`,
+      });
+    }
+
+    this.recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: kind === 'room_invite' ? 'message.room_invite' : 'message.send',
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      targetType: 'message',
+      targetId: message.id,
+      outcome: 'allow',
+      summary: `Sent ${kind} in workspace (body omitted for privacy).`,
+    });
+    this.persist();
+    return message;
+  }
+
+  markMessagesRead(actor: VerifiedActor, workspaceId: string): { updated: number } {
+    const { user } = this.assertWorkspaceCapability(actor, workspaceId, 'messages:read');
+    let updated = 0;
+    for (const m of this.state.messages) {
+      if (m.workspaceId === workspaceId && !m.readBy.includes(user.id)) {
+        m.readBy.push(user.id);
+        updated++;
+      }
+    }
+    if (updated > 0) this.persist();
+    return { updated };
   }
 
   // ------------------------------------------------------------------

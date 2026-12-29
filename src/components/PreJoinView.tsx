@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { useMeeting } from '../context/MeetingContext';
+import { AgwEmblem } from './AgwEmblem';
 import { 
   Mic, 
   MicOff, 
@@ -322,7 +323,7 @@ export const PreJoinView: React.FC = () => {
         isDark ? 'border-[#26231e] text-[#7a7467]' : 'border-[#e8e2d5]/80 text-[#9c9588]'
       }`}>
         <span className="font-serif text-sm">ROOM</span>
-        <span className="font-mono text-[10px] tracking-widest uppercase opacity-75">AGW</span>
+        <AgwEmblem className="h-5 w-auto opacity-80" />
       </footer>
     </div>
   );

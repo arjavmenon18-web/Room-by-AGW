@@ -48,9 +48,8 @@ export const db = customDbId && customDbId !== '(default)'
   ? getFirestore(app, customDbId)
   : getFirestore(app);
 
-// Google Auth Provider
+// Google Auth Provider (basic sign-in only; Meet scope is requested on demand in meetApi.ts)
 const googleProvider = new GoogleAuthProvider();
-googleProvider.addScope('https://www.googleapis.com/auth/meetings.space.created');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 /**

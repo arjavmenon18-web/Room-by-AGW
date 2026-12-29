@@ -16,9 +16,11 @@ import {
   History,
   UserPlus,
   Ban,
+  MessageSquare,
 } from 'lucide-react';
 import { useMeeting } from '../../context/MeetingContext';
 import { portalApi } from '../../services/portalApi';
+import { PortalInbox } from '../portal/PortalInbox';
 import type {
   AnnouncementAudienceType,
   ClientFacingAnnouncement,
@@ -65,9 +67,11 @@ export const PortalView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'space' | 'control' | 'audit'>('space');
+  const [activeTab, setActiveTab] = useState<'messages' | 'space' | 'control' | 'audit'>('messages');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [wsSummary, setWsSummary] = useState<WorkspaceSummary | null>(null);
+  const [showRegisterModal, setShowRegisterModal] = useState(false);
+  const [registering, setRegistering] = useState(false);
 
   // Admin state
   const [adminOverview, setAdminOverview] = useState<{
@@ -143,9 +147,6 @@ export const PortalView: React.FC = () => {
         setSelectedWorkspaceId(null);
         setWsSummary(null);
       }
-      if (data.platformCapabilities.length > 0 && data.workspaces.length === 0) {
-        setActiveTab('control');
-      }
     } catch (err: any) {
       setError(err?.message || 'Could not load portal status.');
     } finally {
@@ -200,10 +201,10 @@ export const PortalView: React.FC = () => {
   }, [firebaseUser, loadMe]);
 
   useEffect(() => {
-    if (selectedWorkspaceId && me?.authenticated) {
+    if (selectedWorkspaceId && me?.authenticated && activeTab === 'space') {
       loadWorkspaceSummary(selectedWorkspaceId);
     }
-  }, [selectedWorkspaceId, me?.authenticated, loadWorkspaceSummary]);
+  }, [selectedWorkspaceId, me?.authenticated, activeTab, loadWorkspaceSummary]);
 
   useEffect(() => {
     if (activeTab === 'control' && me?.platformCapabilities?.length) {
@@ -243,6 +244,36 @@ export const PortalView: React.FC = () => {
     }
   };
 
+  const handleRegisterCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgNameInput.trim() || registering) return;
+    setError(null);
+    setRegistering(true);
+    try {
+      const res = await portalApi.registerCompany({
+        companyName: orgNameInput.trim(),
+        brandName: brandNameInput.trim() || undefined,
+        contactName: contactNameInput.trim() || firebaseUser?.displayName || undefined,
+        introMessage: summaryInput.trim() || undefined,
+      });
+      setOrgNameInput('');
+      setBrandNameInput('');
+      setContactNameInput('');
+      setSummaryInput('');
+      setShowRegisterModal(false);
+      await loadMe();
+      if (res?.workspace?.id) {
+        setSelectedWorkspaceId(res.workspace.id);
+      }
+      setActiveTab('messages');
+      flash('Your company space is ready. You can message Armen GlobalWorks directly now.');
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setRegistering(false);
+    }
+  };
+
   const handleAcceptInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -251,6 +282,7 @@ export const PortalView: React.FC = () => {
       setInviteTokenInput('');
       flash('Invitation accepted. Loading your authorized space.');
       await loadMe();
+      setActiveTab('messages');
     } catch (err: any) {
       setError(err.message);
     }
@@ -262,7 +294,7 @@ export const PortalView: React.FC = () => {
       await portalApi.bootstrapOwner();
       flash('AGW Platform Owner role configured for this account.');
       await loadMe();
-      setActiveTab('control');
+      setActiveTab('messages');
     } catch (err: any) {
       setError(err.message);
     }
@@ -460,7 +492,21 @@ export const PortalView: React.FC = () => {
           </div>
 
           {me?.authenticated && (
-            <div className="flex items-center space-x-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('messages')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors inline-flex items-center space-x-1.5 ${
+                  activeTab === 'messages'
+                    ? 'bg-[#148b94] text-white'
+                    : isDark
+                      ? 'bg-[#1f1d1a] text-[#a69f92] hover:text-white'
+                      : 'bg-[#ede7dc] text-[#5e584e] hover:text-[#1a1917]'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Messages</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('space')}
@@ -472,7 +518,7 @@ export const PortalView: React.FC = () => {
                       : 'bg-[#ede7dc] text-[#5e584e] hover:text-[#1a1917]'
                 }`}
               >
-                Client Spaces
+                Account
               </button>
               {isPlatformAdmin && (
                 <button
@@ -486,7 +532,7 @@ export const PortalView: React.FC = () => {
                         : 'bg-[#ede7dc] text-[#5e584e] hover:text-[#1a1917]'
                   }`}
                 >
-                  AGW Control Plane
+                  Manage
                 </button>
               )}
               {me.platformCapabilities.includes('audit:read') && (
@@ -501,7 +547,7 @@ export const PortalView: React.FC = () => {
                         : 'bg-[#ede7dc] text-[#5e584e] hover:text-[#1a1917]'
                   }`}
                 >
-                  Audit Log
+                  Audit
                 </button>
               )}
             </div>
@@ -526,48 +572,175 @@ export const PortalView: React.FC = () => {
           <div className="text-xs text-[#8a8479] py-12 text-center font-mono">Loading portal permissions…</div>
         )}
 
-        {/* Signed-out View: Sign in OR Request a Brand Space */}
+        {/* Signed-out View: Clear Client Sign-In & Direct Registration Path */}
         {!loading && !me?.authenticated && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className={`p-6 rounded-2xl border space-y-4 ${cardClass}`}>
-              <div className="flex items-center space-x-2 text-[#148b94]">
-                <Lock className="w-4 h-4" />
-                <span className="text-xs font-mono uppercase tracking-wider">Private Access</span>
+          <div className="max-w-xl mx-auto">
+            <div className={`p-8 sm:p-10 rounded-2xl border space-y-6 ${cardClass}`}>
+              <div className="space-y-2">
+                <div className="flex items-center space-x-2 text-[#148b94]">
+                  <MessageSquare className="w-4 h-4" />
+                  <span className="text-[11px] font-mono uppercase tracking-[0.18em]">Direct Client Channel</span>
+                </div>
+                <h2 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight">
+                  Talk directly with Armen GlobalWorks
+                </h2>
+                <p className="text-sm text-[#8a8479] leading-relaxed">
+                  Register your company in under a minute to open a private, dedicated message and video call channel with our team.
+                </p>
               </div>
-              <h2 className="font-serif text-2xl font-normal">Enter your private brand space</h2>
-              <p className="text-xs text-[#8a8479] leading-relaxed">
-                Sign in with your verified account to view only the client spaces, requests, updates, and approvals assigned to you.
-              </p>
-              <button
-                type="button"
-                onClick={signInWithGoogleAuth}
-                className="px-4 py-2.5 rounded-xl bg-[#148b94] text-white text-xs font-medium hover:bg-[#10777f] transition-colors"
-              >
-                Sign in with Google
-              </button>
-            </div>
 
-            <form onSubmit={handleSubmitOnboarding} className={`p-6 rounded-2xl border space-y-3 ${cardClass}`}>
-              <div className="text-xs font-mono uppercase tracking-wider text-[#148b94]">New Client Brand</div>
-              <h2 className="font-serif text-2xl font-normal">Request a private space</h2>
-              <p className="text-[11px] text-[#8a8479]">
-                Submissions are reviewed by AGW before activation. No client directory is publicly visible.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input required placeholder="Organization name" value={orgNameInput} onChange={(e) => setOrgNameInput(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs outline-none ${inputClass}`} />
-                <input required placeholder="Brand name" value={brandNameInput} onChange={(e) => setBrandNameInput(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs outline-none ${inputClass}`} />
-                <input required placeholder="Your name" value={contactNameInput} onChange={(e) => setContactNameInput(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs outline-none ${inputClass}`} />
-                <input required type="email" placeholder="Work email" value={contactEmailInput} onChange={(e) => setContactEmailInput(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs outline-none ${inputClass}`} />
+              <div className="space-y-2.5 text-xs text-[#8a8479] pt-1">
+                <div className="flex items-center space-x-3">
+                  <span className="w-5 h-5 rounded-full bg-[#148b94]/10 text-[#148b94] font-mono text-[10px] flex items-center justify-center flex-shrink-0">1</span>
+                  <span>Sign in with your Google account</span>
+                </div>
+                <div className="flex items-center space-x-3">
+                  <span className="w-5 h-5 rounded-full bg-[#148b94]/10 text-[#148b94] font-mono text-[10px] flex items-center justify-center flex-shrink-0">2</span>
+                  <span>Register your company or brand</span>
+                </div>
+                <div className="flex items-center space-x-3">
+                  <span className="w-5 h-5 rounded-full bg-[#148b94]/10 text-[#148b94] font-mono text-[10px] flex items-center justify-center flex-shrink-0">3</span>
+                  <span>Message us or jump into a live video room right away</span>
+                </div>
               </div>
-              <textarea placeholder="Brief engagement summary (optional)" value={summaryInput} onChange={(e) => setSummaryInput(e.target.value)} rows={2} className={`w-full px-3 py-2 rounded-xl border text-xs outline-none ${inputClass}`} />
-              <button type="submit" className="px-4 py-2 rounded-xl bg-[#148b94] text-white text-xs font-medium hover:bg-[#10777f]">
-                Submit registration request
-              </button>
-            </form>
+
+              <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-3">
+                <button
+                  type="button"
+                  onClick={signInWithGoogleAuth}
+                  className="px-5 py-3 rounded-xl bg-[#148b94] text-white text-sm font-medium hover:bg-[#10777f] transition-colors"
+                >
+                  Continue with Google
+                </button>
+                <span className="text-[11px] text-[#8a8479]">
+                  Private to your company · AGW team members also sign in here
+                </span>
+              </div>
+            </div>
           </div>
         )}
 
-        {/* Authenticated First-Run Bootstrap + Invite Acceptance */}
+        {/* Messages Tab (Primary Default View for BOTH Clients and AGW Team) */}
+        {!loading && me?.authenticated && activeTab === 'messages' && (
+          <div className="space-y-5">
+            {me.needsOwnerBootstrap && me.canClaimOwner && (
+              <div className="p-5 rounded-2xl border border-[#148b94]/40 bg-[#148b94]/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-[#148b94] flex items-center space-x-1.5">
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>First-Run Setup</span>
+                  </div>
+                  <p className="text-xs leading-relaxed">
+                    Are you the Armen GlobalWorks team owner? Claim ownership with <strong>{me.user?.email}</strong> to receive all registered company messages in your inbox.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClaimOwner}
+                  className="px-4 py-2 rounded-xl bg-[#148b94] text-white text-xs font-medium whitespace-nowrap hover:bg-[#10777f]"
+                >
+                  Set up as AGW Owner
+                </button>
+              </div>
+            )}
+
+            {/* New client with zero companies -> Immediate Company Registration */}
+            {!isPlatformAdmin && (me.workspaces.length === 0 || showRegisterModal) ? (
+              <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-6">
+                <form onSubmit={handleRegisterCompany} className={`p-6 sm:p-8 rounded-2xl border space-y-4 ${cardClass}`}>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2 text-[#148b94]">
+                        <Building2 className="w-4 h-4" />
+                        <span className="text-[11px] font-mono uppercase tracking-wider">Register Your Company</span>
+                      </div>
+                      {showRegisterModal && me.workspaces.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRegisterModal(false)}
+                          className="text-xs text-[#8a8479] hover:text-[#148b94]"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                    <h2 className="font-serif text-3xl font-normal">Start talking with us</h2>
+                    <p className="text-xs text-[#8a8479]">
+                      Create a private, isolated channel for your company to message and call Armen GlobalWorks directly.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      required
+                      placeholder="Company name *"
+                      value={orgNameInput}
+                      onChange={(e) => setOrgNameInput(e.target.value)}
+                      className={`px-3.5 py-2.5 rounded-xl border text-sm outline-none focus:border-[#148b94] ${inputClass}`}
+                    />
+                    <input
+                      placeholder="Brand name (if different)"
+                      value={brandNameInput}
+                      onChange={(e) => setBrandNameInput(e.target.value)}
+                      className={`px-3.5 py-2.5 rounded-xl border text-sm outline-none focus:border-[#148b94] ${inputClass}`}
+                    />
+                  </div>
+                  <input
+                    placeholder="Your name"
+                    value={contactNameInput}
+                    onChange={(e) => setContactNameInput(e.target.value)}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none focus:border-[#148b94] ${inputClass}`}
+                  />
+                  <textarea
+                    placeholder="Say hello or tell us what you need help with (optional)"
+                    value={summaryInput}
+                    onChange={(e) => setSummaryInput(e.target.value)}
+                    rows={3}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none focus:border-[#148b94] ${inputClass}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={registering}
+                    className="px-5 py-2.5 rounded-xl bg-[#148b94] text-white text-sm font-medium hover:bg-[#10777f] transition-colors disabled:opacity-50"
+                  >
+                    {registering ? 'Creating your space…' : 'Register & open chat'}
+                  </button>
+                </form>
+
+                <form onSubmit={handleAcceptInvite} className={`p-6 rounded-2xl border space-y-3 h-fit ${cardClass}`}>
+                  <div className="flex items-center space-x-2 text-[#148b94]">
+                    <KeyRound className="w-4 h-4" />
+                    <span className="text-[11px] font-mono uppercase tracking-wider">Joining a Team?</span>
+                  </div>
+                  <p className="text-xs text-[#8a8479] leading-relaxed">
+                    If your company or AGW sent you an invitation token, paste it below to join your existing space.
+                  </p>
+                  <input
+                    required
+                    placeholder="rm_inv_..."
+                    value={inviteTokenInput}
+                    onChange={(e) => setInviteTokenInput(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-xl border text-xs font-mono outline-none focus:border-[#148b94] ${inputClass}`}
+                  />
+                  <button type="submit" className="px-4 py-2 rounded-xl border border-[#148b94]/40 text-[#148b94] text-xs font-medium hover:bg-[#148b94]/10 transition-colors">
+                    Join with invite code
+                  </button>
+                </form>
+              </div>
+            ) : me.user ? (
+              <PortalInbox
+                currentUser={me.user}
+                isStaffView={isPlatformAdmin || me.user.isStaff}
+                initialWorkspaceId={selectedWorkspaceId}
+                onSelectWorkspace={setSelectedWorkspaceId}
+                onOpenNewCompany={() => setShowRegisterModal(true)}
+                onError={(msg) => setError(msg)}
+              />
+            ) : null}
+          </div>
+        )}
+
+        {/* Authenticated First-Run Bootstrap + Invite Acceptance (Account / Space Details Tab) */}
         {!loading && me?.authenticated && activeTab === 'space' && (
           <div className="space-y-6">
             {me.needsOwnerBootstrap && me.canClaimOwner && (

@@ -314,11 +314,47 @@ export interface PortalNotification {
   id: string;
   recipientUserId: string;
   workspaceId?: string;
-  kind: 'invitation' | 'request' | 'approval' | 'announcement' | 'meeting' | 'access_change';
+  kind: 'invitation' | 'request' | 'approval' | 'announcement' | 'meeting' | 'access_change' | 'message';
   title: string;
   targetRoute: string;
   read: boolean;
   createdAt: string;
+}
+
+export interface PortalMessage {
+  id: string;
+  workspaceId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar?: string;
+  senderType: 'client' | 'agw_staff';
+  content: string;
+  kind: 'message' | 'room_invite';
+  roomId?: string;
+  createdAt: string;
+  readBy: string[];
+}
+
+export interface InboxThreadSummary {
+  workspace: PortalWorkspace;
+  brand: PortalBrand;
+  organizationName: string;
+  contactEmail?: string;
+  role: WorkspaceRole | 'emergency_access';
+  actorType: 'agw_staff' | 'client' | 'emergency';
+  capabilities: WorkspaceCapability[];
+  isEmergencyAccess?: boolean;
+  lastMessage: {
+    id: string;
+    senderName: string;
+    senderType: 'client' | 'agw_staff';
+    content: string;
+    kind: 'message' | 'room_invite';
+    createdAt: string;
+  } | null;
+  unreadCount: number;
+  messageCount: number;
+  updatedAt: string;
 }
 
 export interface LegacyQuarantineRecord {

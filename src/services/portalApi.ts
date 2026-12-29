@@ -53,6 +53,39 @@ export const portalApi = {
   bootstrapOwner: () =>
     request('/bootstrap-owner', { method: 'POST' }),
 
+  registerCompany: (payload: {
+    companyName: string;
+    brandName?: string;
+    contactName?: string;
+    introMessage?: string;
+  }) =>
+    request('/register-company', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getInbox: () =>
+    request<{ success: boolean; threads: import('../types/portal').InboxThreadSummary[] }>('/inbox'),
+
+  getMessages: (workspaceId: string) =>
+    request<{ success: boolean; messages: import('../types/portal').PortalMessage[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/messages`
+    ),
+
+  sendMessage: (
+    workspaceId: string,
+    payload: { content: string; kind?: 'message' | 'room_invite'; roomId?: string }
+  ) =>
+    request<{ success: boolean; message: import('../types/portal').PortalMessage }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/messages`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  markMessagesRead: (workspaceId: string) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/messages/read`, {
+      method: 'POST',
+    }),
+
   submitOnboarding: (payload: {
     organizationName: string;
     brandName: string;

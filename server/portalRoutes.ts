@@ -61,6 +61,7 @@ export function createPortalRouter(options?: {
   const requireAuth = createRequireAuthMiddleware(verifier);
   const onboardingLimiter = createRateLimiter(12, 15 * 60 * 1000);
   const inviteAcceptLimiter = createRateLimiter(20, 15 * 60 * 1000);
+  const registerCompanyLimiter = createRateLimiter(8, 15 * 60 * 1000);
 
   // Identity & scoped workspace bootstrap
   router.get('/me', optionalAuth, (req: AuthedRequest, res: Response) => {
@@ -76,6 +77,51 @@ export function createPortalRouter(options?: {
     try {
       const user = store.claimPlatformOwner(req.actor!);
       res.json({ success: true, user });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  // Immediate company self-registration for signed-in clients to talk directly with AGW
+  router.post('/register-company', registerCompanyLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const result = store.registerCompany(req.actor!, req.body || {});
+      res.status(201).json({ success: true, ...result });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  // Scoped inbox listing (Client sees only their company thread; AGW sees assigned/managed clients)
+  router.get('/inbox', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      res.json({ success: true, threads: store.getInbox(req.actor!) });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  // Direct two-way messaging inside an authorized workspace
+  router.get('/workspaces/:workspaceId/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      res.json({ success: true, messages: store.listMessages(req.actor!, req.params.workspaceId) });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.post('/workspaces/:workspaceId/messages', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const message = store.sendMessage(req.actor!, req.params.workspaceId, req.body || {});
+      res.status(201).json({ success: true, message });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.post('/workspaces/:workspaceId/messages/read', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      res.json({ success: true, ...store.markMessagesRead(req.actor!, req.params.workspaceId) });
     } catch (err) {
       handlePortalError(res, err);
     }
