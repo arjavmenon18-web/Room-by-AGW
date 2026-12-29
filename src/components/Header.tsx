@@ -49,30 +49,21 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSettings, onOpenSearch }) 
         <div className="flex items-center space-x-6 sm:space-x-8">
           <div 
             onClick={handleBrandClick}
-            className={`flex items-center space-x-2.5 select-none group ${view !== 'meeting' ? 'cursor-pointer' : ''}`}
+            className={`flex items-center space-x-3 select-none group ${view !== 'meeting' ? 'cursor-pointer' : ''}`}
           >
             <img
-              src="/assets/aistudio/image_7788b3a7__1__97712325.png"
-              alt="ROOM by Armen GlobalWorks logo"
+              src="/room-logo-120.png"
+              alt="ROOM"
               referrerPolicy="no-referrer"
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border flex-shrink-0 bg-black ${
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl object-cover border flex-shrink-0 transition-transform group-hover:scale-[1.03] ${
                 isDark ? 'border-[#2f2b25]' : 'border-[#ded8cc]'
               }`}
             />
-            <div className="flex items-baseline space-x-2">
-              <span className={`font-serif text-xl sm:text-2xl tracking-[-0.03em] font-normal leading-none transition-colors ${
-                isDark 
-                  ? 'text-[#f5f1ea] group-hover:text-white' 
-                  : 'text-[#1a1917] group-hover:text-[#000]'
-              }`}>
-                ROOM
-              </span>
-              <span className={`text-[10px] font-mono tracking-[0.16em] uppercase hidden sm:inline-block transition-colors ${
-                isDark ? 'text-[#8a8275]' : 'text-[#948d80]'
-              }`}>
-                by Armen GlobalWorks
-              </span>
-            </div>
+            <span className={`text-[10px] font-mono tracking-[0.16em] uppercase hidden sm:inline-block transition-colors ${
+              isDark ? 'text-[#8a8275]' : 'text-[#948d80]'
+            }`}>
+              by Armen GlobalWorks
+            </span>
           </div>
 
           {/* Navigation Links */}
