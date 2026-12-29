@@ -49,8 +49,16 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSettings, onOpenSearch }) 
         <div className="flex items-center space-x-6 sm:space-x-8">
           <div 
             onClick={handleBrandClick}
-            className={`flex flex-col select-none group ${view !== 'meeting' ? 'cursor-pointer' : ''}`}
+            className={`flex items-center space-x-2.5 select-none group ${view !== 'meeting' ? 'cursor-pointer' : ''}`}
           >
+            <img
+              src="/assets/aistudio/image_7788b3a7__1__97712325.png"
+              alt="ROOM by Armen GlobalWorks logo"
+              referrerPolicy="no-referrer"
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border flex-shrink-0 bg-black ${
+                isDark ? 'border-[#2f2b25]' : 'border-[#ded8cc]'
+              }`}
+            />
             <div className="flex items-baseline space-x-2">
               <span className={`font-serif text-xl sm:text-2xl tracking-[-0.03em] font-normal leading-none transition-colors ${
                 isDark 
