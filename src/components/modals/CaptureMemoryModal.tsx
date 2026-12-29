@@ -29,6 +29,7 @@ export const CaptureMemoryModal: React.FC<CaptureMemoryModalProps> = ({
   const [assignedTo, setAssignedTo] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [tags, setTags] = useState('');
+  const [visibility, setVisibility] = useState<'private' | 'shared' | 'internal'>('private');
   const [isSaving, setIsSaving] = useState(false);
 
   const isDark = atmosphere === 'obsidian';
@@ -56,6 +57,7 @@ export const CaptureMemoryModal: React.FC<CaptureMemoryModalProps> = ({
       assignedTo: category === 'task' ? assignedTo.trim() || undefined : undefined,
       dueDate: category === 'task' ? dueDate.trim() || undefined : undefined,
       tags: tags.split(',').map(t => t.trim()).filter(Boolean),
+      visibility,
       isAiGenerated: false
     });
 
@@ -250,6 +252,38 @@ export const CaptureMemoryModal: React.FC<CaptureMemoryModalProps> = ({
                   isDark ? 'bg-[#1e1c19] border-[#312d26]' : 'bg-white border-[#ded8cc]'
                 }`}
               />
+            </div>
+          </div>
+
+          {/* Visibility Boundary */}
+          <div className="space-y-1.5 pt-1">
+            <label className={`text-xs font-mono uppercase tracking-wider block ${
+              isDark ? 'text-[#8a8479]' : 'text-[#968e82]'
+            }`}>
+              Visibility
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { value: 'private' as const, label: 'Private to me', desc: 'Personal only' },
+                { value: 'shared' as const, label: 'Shared', desc: 'Client & team' },
+                { value: 'internal' as const, label: 'Internal only', desc: 'AGW staff only' },
+              ].map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setVisibility(opt.value)}
+                  className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                    visibility === opt.value
+                      ? 'border-[#148b94] bg-[#148b94]/10 text-[#148b94]'
+                      : isDark
+                        ? 'border-[#312d26] bg-[#1e1c19] text-[#a69f92]'
+                        : 'border-[#ded8cc] bg-white text-[#6b6459]'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium leading-tight">{opt.label}</div>
+                  <div className="text-[10px] opacity-75">{opt.desc}</div>
+                </button>
+              ))}
             </div>
           </div>
 

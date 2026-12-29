@@ -132,6 +132,14 @@ export class RoomSignalingServer {
           }
         }
 
+        if (canonicalRoom.isLocked && (!userId || userId !== canonicalRoom.hostId)) {
+          ws.send(JSON.stringify({
+            type: 'error',
+            payload: { code: 'ROOM_LOCKED', message: 'This room is locked by the host.' }
+          }));
+          return;
+        }
+
         const cleanRoomId = canonicalRoom.id;
 
         // 2. Strict Identity Separation:
@@ -257,13 +265,15 @@ export class RoomSignalingServer {
       }
 
       case 'signal-offer': {
-        // Forward WebRTC SDP offer directly to target peer
+        // Forward WebRTC SDP offer strictly within sender's current room using server-verified senderId
+        const session = this.socketToSession.get(ws);
         const { targetId, sdp } = msg.payload || {};
-        if (targetId) {
-          this.sendToPeer(targetId, {
+        if (session && targetId) {
+          this.sendToPeerInRoom(session.roomId, targetId, {
             type: 'signal-offer',
-            senderId: msg.senderId || msg.peerId,
-            senderName: msg.senderName,
+            roomId: session.roomId,
+            senderId: session.peerId,
+            senderName: session.name,
             payload: { sdp }
           });
         }
@@ -271,12 +281,14 @@ export class RoomSignalingServer {
       }
 
       case 'signal-answer': {
-        // Forward WebRTC SDP answer directly to target peer
+        // Forward WebRTC SDP answer strictly within sender's current room using server-verified senderId
+        const session = this.socketToSession.get(ws);
         const { targetId, sdp } = msg.payload || {};
-        if (targetId) {
-          this.sendToPeer(targetId, {
+        if (session && targetId) {
+          this.sendToPeerInRoom(session.roomId, targetId, {
             type: 'signal-answer',
-            senderId: msg.senderId || msg.peerId,
+            roomId: session.roomId,
+            senderId: session.peerId,
             payload: { sdp }
           });
         }
@@ -284,12 +296,14 @@ export class RoomSignalingServer {
       }
 
       case 'signal-ice': {
-        // Forward ICE Candidate to target peer
+        // Forward ICE Candidate strictly within sender's current room using server-verified senderId
+        const session = this.socketToSession.get(ws);
         const { targetId, candidate } = msg.payload || {};
-        if (targetId && candidate) {
-          this.sendToPeer(targetId, {
+        if (session && targetId && candidate) {
+          this.sendToPeerInRoom(session.roomId, targetId, {
             type: 'signal-ice',
-            senderId: msg.senderId || msg.peerId,
+            roomId: session.roomId,
+            senderId: session.peerId,
             payload: { candidate }
           });
         }
@@ -401,12 +415,13 @@ export class RoomSignalingServer {
     }
   }
 
-  private sendToPeer(peerId: string, msg: SignalingMessage): boolean {
-    for (const session of this.socketToSession.values()) {
-      if (session.peerId === peerId && session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(JSON.stringify(msg));
-        return true;
-      }
+  private sendToPeerInRoom(roomId: string, peerId: string, msg: SignalingMessage): boolean {
+    const roomPeers = this.rooms.get(roomId);
+    if (!roomPeers) return false;
+    const target = roomPeers.get(peerId);
+    if (target && target.ws.readyState === WebSocket.OPEN) {
+      target.ws.send(JSON.stringify(msg));
+      return true;
     }
     return false;
   }

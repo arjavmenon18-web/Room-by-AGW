@@ -18,6 +18,10 @@ export interface ServerRoom {
   name: string;
   hostId: string;
   hostName: string;
+  workspaceId?: string;
+  brandId?: string;
+  projectId?: string;
+  quarantined?: boolean;
   createdAt: string;
   expiresAt: string;
   isLocked: boolean;
@@ -83,6 +87,9 @@ class RoomManager {
     name?: string;
     hostId: string;
     hostName: string;
+    workspaceId?: string;
+    brandId?: string;
+    projectId?: string;
     ttlHours?: number;
   }): ServerRoom {
     const canonicalId = this.formatCanonicalId(params.id);
@@ -90,14 +97,14 @@ class RoomManager {
 
     const existing = this.rooms.get(lookupKey);
     if (existing) {
-      if (params.hostId && params.hostId !== 'host-user') {
-        existing.hostId = params.hostId;
-      }
-      if (params.hostName && params.hostName !== 'Room Host') {
-        existing.hostName = params.hostName;
-      }
-      if (params.name && params.name.trim()) {
-        existing.name = params.name.trim();
+      // Never allow another caller to overwrite an existing room's host ownership
+      if (params.hostId && existing.hostId && params.hostId === existing.hostId) {
+        if (params.name && params.name.trim()) {
+          existing.name = params.name.trim();
+        }
+        if (params.hostName && params.hostName !== 'Room Host') {
+          existing.hostName = params.hostName;
+        }
       }
       return existing;
     }
@@ -111,6 +118,10 @@ class RoomManager {
       name: params.name || `ROOM Session (${canonicalId})`,
       hostId: params.hostId,
       hostName: params.hostName,
+      workspaceId: params.workspaceId || undefined,
+      brandId: params.brandId || undefined,
+      projectId: params.projectId || undefined,
+      quarantined: !params.workspaceId,
       createdAt: now.toISOString(),
       expiresAt: expires.toISOString(),
       isLocked: false,
@@ -125,7 +136,7 @@ class RoomManager {
     };
 
     this.rooms.set(lookupKey, room);
-    console.log(`[RoomManager] Canonical room created/registered: ${canonicalId} (hostId: ${params.hostId}, hostName: ${params.hostName})`);
+    console.log(`[RoomManager] Canonical room created: ${canonicalId} (hostId: ${params.hostId}, workspaceId: ${room.workspaceId || 'unscoped'})`);
     return room;
   }
 

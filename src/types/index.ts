@@ -165,6 +165,9 @@ export type AppView =
   | 'chat' 
   | 'keep' 
   | 'rooms' 
+  | 'portal'
+  | 'privacy'
+  | 'terms'
   | 'create-room' 
   | 'join-room' 
   | 'pre-join' 
@@ -245,6 +248,9 @@ export interface Conversation {
   isPinned?: boolean;
   isMuted?: boolean;
   activeRoomId?: string; // If a meeting is live linked to this chat
+  workspaceId?: string;
+  brandId?: string;
+  visibility?: 'private' | 'shared' | 'internal';
   createdAt: string;
   updatedAt: string;
 }
@@ -285,6 +291,10 @@ export interface KeepItem {
   updatedAt: string;
   confirmedAt?: string;
   createdBy?: string;
+  createdById?: string;
+  workspaceId?: string;
+  brandId?: string;
+  visibility?: 'private' | 'shared' | 'internal';
   isAiGenerated?: boolean;
 }
 
@@ -314,6 +324,9 @@ export interface MeetingRecord {
   projectId?: string;
   projectTitle?: string;
   associatedConversationId?: string;
+  workspaceId?: string;
+  brandId?: string;
+  visibility?: 'private' | 'shared' | 'internal';
 }
 
 // ==========================================

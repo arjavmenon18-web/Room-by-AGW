@@ -7,6 +7,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { signalingServer } from './server/signaling';
 import { roomManager } from './server/rooms';
+import { createPortalRouter } from './server/portalRoutes';
 
 dotenv.config();
 
@@ -17,6 +18,9 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json({ limit: '10mb' }));
+
+// Multi-tenant client portal API (server-authoritative RBAC & tenant scoping)
+app.use('/api/portal', createPortalRouter());
 
 // Health check and system status
 app.get('/api/health', (req, res) => {
@@ -45,12 +49,15 @@ app.get('/api/signaling/status', (req, res) => {
 
 // Room creation endpoint
 app.post('/api/rooms', (req, res) => {
-  const { id, name, hostId, hostName } = req.body || {};
+  const { id, name, hostId, hostName, workspaceId, brandId, projectId } = req.body || {};
   const room = roomManager.createRoom({
     id,
     name,
     hostId: hostId || 'host-user',
     hostName: hostName || 'Room Host',
+    workspaceId: typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : undefined,
+    brandId: typeof brandId === 'string' && brandId.trim() ? brandId.trim() : undefined,
+    projectId: typeof projectId === 'string' && projectId.trim() ? projectId.trim() : undefined,
   });
   const participants = roomManager.getParticipants(room.id);
   res.json({

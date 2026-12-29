@@ -11,14 +11,14 @@ import {
   UnifiedSearchResult,
   ChatMessage
 } from '../types';
-import { 
-  INITIAL_CONVERSATIONS, 
-  INITIAL_DIRECT_MESSAGES, 
-  INITIAL_KEEP_ITEMS, 
-  INITIAL_MEETING_RECORDS, 
+import {
+  INITIAL_CONVERSATIONS,
+  INITIAL_DIRECT_MESSAGES,
+  INITIAL_KEEP_ITEMS,
+  INITIAL_MEETING_RECORDS,
   INITIAL_PROJECTS,
-  INITIAL_USER
 } from '../data/mockData';
+import { useMeeting } from './MeetingContext';
 import {
   saveConversationToFirestore,
   subscribeToConversations,
@@ -117,9 +117,11 @@ interface ChatAndKeepContextType {
 const ChatAndKeepContext = createContext<ChatAndKeepContextType | undefined>(undefined);
 
 export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // 1. Conversations state
+  const { user, firebaseUser } = useMeeting();
+
+  // 1. Conversations state (no stale hardcoded mock IDs)
   const [conversations, setConversations] = useState<Conversation[]>(INITIAL_CONVERSATIONS);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>('conv-nava');
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messagesMap, setMessagesMap] = useState<Record<string, DirectChatMessage[]>>(INITIAL_DIRECT_MESSAGES);
 
   // 2. Keep Items state
@@ -129,11 +131,11 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   // 3. Meeting Records state
   const [meetingRecords, setMeetingRecords] = useState<MeetingRecord[]>(INITIAL_MEETING_RECORDS);
-  const [activeMeetingRecordId, setActiveMeetingRecordId] = useState<string | null>('rec-01');
+  const [activeMeetingRecordId, setActiveMeetingRecordId] = useState<string | null>(null);
 
   // 4. Projects state
   const [projects, setProjects] = useState<ProjectContainer[]>(INITIAL_PROJECTS);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>('proj-awakening-01');
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
   // 5. Unified Search state
   const [unifiedSearchQuery, setUnifiedSearchQuery] = useState('');
@@ -144,8 +146,20 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [showRoomRecapModal, setShowRoomRecapModal] = useState(false);
   const [postMeetingRecapData, setPostMeetingRecapData] = useState<MeetingRecord | null>(null);
 
-  // --- Real-time Firestore Subscriptions with Graceful Local Fallbacks ---
+  // --- Real-time Firestore Subscriptions gated on verified Firebase sign-in ---
   useEffect(() => {
+    if (!firebaseUser) {
+      setConversations([]);
+      setMessagesMap({});
+      setKeepItems([]);
+      setMeetingRecords([]);
+      setProjects([]);
+      setActiveConversationId(null);
+      setActiveMeetingRecordId(null);
+      setActiveProjectId(null);
+      return;
+    }
+
     let unsubConversations: (() => void) | null = null;
     let unsubKeep: (() => void) | null = null;
     let unsubRecords: (() => void) | null = null;
@@ -153,49 +167,48 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     try {
       unsubConversations = subscribeToConversations((firebaseConvs) => {
-        if (firebaseConvs && firebaseConvs.length > 0) {
-          // Merge with initial if not present
-          setConversations((prev) => {
-            const map = new Map<string, Conversation>(prev.map(c => [c.id, c]));
-            firebaseConvs.forEach(fc => map.set(fc.id, fc));
-            return (Array.from(map.values()) as Conversation[]).sort((a, b) => 
+        if (firebaseConvs) {
+          const mine = firebaseConvs.filter(
+            (fc) => !fc.memberIds?.length || fc.memberIds.includes(firebaseUser.uid)
+          );
+          setConversations(
+            mine.sort((a, b) =>
               new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
-            );
-          });
+            )
+          );
         }
       });
 
       unsubKeep = subscribeToKeepItems((firebaseKeep) => {
-        if (firebaseKeep && firebaseKeep.length > 0) {
-          setKeepItems((prev) => {
-            const map = new Map<string, KeepItem>(prev.map(k => [k.id, k]));
-            firebaseKeep.forEach(fk => map.set(fk.id, fk));
-            return (Array.from(map.values()) as KeepItem[]).sort((a, b) => 
-              new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-            );
+        if (firebaseKeep) {
+          const visible = firebaseKeep.filter((fk) => {
+            // Never expose private Keep items owned by another account
+            if ((fk.visibility || 'private') === 'private') {
+              return !fk.createdById || fk.createdById === firebaseUser.uid;
+            }
+            return true;
           });
+          setKeepItems(
+            visible.sort((a, b) =>
+              new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+            )
+          );
         }
       });
 
       unsubRecords = subscribeToMeetingRecords((records) => {
-        if (records && records.length > 0) {
-          setMeetingRecords((prev) => {
-            const map = new Map<string, MeetingRecord>(prev.map(r => [r.id, r]));
-            records.forEach(r => map.set(r.id, r));
-            return (Array.from(map.values()) as MeetingRecord[]).sort((a, b) => 
+        if (records) {
+          setMeetingRecords(
+            records.sort((a, b) =>
               new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime()
-            );
-          });
+            )
+          );
         }
       });
 
       unsubProjects = subscribeToProjects((projs) => {
-        if (projs && projs.length > 0) {
-          setProjects((prev) => {
-            const map = new Map<string, ProjectContainer>(prev.map(p => [p.id, p]));
-            projs.forEach(p => map.set(p.id, p));
-            return Array.from(map.values()) as ProjectContainer[];
-          });
+        if (projs) {
+          setProjects(projs);
         }
       });
     } catch (e) {
@@ -208,11 +221,11 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (unsubRecords) unsubRecords();
       if (unsubProjects) unsubProjects();
     };
-  }, []);
+  }, [firebaseUser]);
 
-  // Subscribe to messages of active conversation
+  // Subscribe to messages of active conversation (only when signed in)
   useEffect(() => {
-    if (!activeConversationId) return;
+    if (!firebaseUser || !activeConversationId) return;
 
     let unsub: (() => void) | null = null;
     try {
@@ -231,7 +244,7 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return () => {
       if (unsub) unsub();
     };
-  }, [activeConversationId]);
+  }, [firebaseUser, activeConversationId]);
 
   // Active conversation helper
   const activeConversation = useMemo(() => {
@@ -267,13 +280,17 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
   ) => {
     if (!content.trim() && !options?.fileAttachment && !options?.roomInvite) return;
 
+    const senderId = firebaseUser?.uid || user.id;
+    const senderName = firebaseUser?.displayName || user.name || 'User';
+    const senderAvatar = firebaseUser?.photoURL || user.avatar;
+
     const newMsg: DirectChatMessage = {
       id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       conversationId: convId,
-      senderId: INITIAL_USER.id,
-      senderName: INITIAL_USER.name,
-      senderAvatar: INITIAL_USER.avatar,
-      senderRole: 'host',
+      senderId,
+      senderName,
+      senderAvatar,
+      senderRole: user.role,
       content,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       rawTimestamp: Date.now(),
@@ -298,8 +315,8 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
           lastMessage: {
             id: newMsg.id,
             text: content || (options?.fileAttachment?.name ? `Sent attachment ${options.fileAttachment.name}` : 'ROOM Invitation'),
-            senderId: INITIAL_USER.id,
-            senderName: INITIAL_USER.name,
+            senderId,
+            senderName,
             timestamp: newMsg.timestamp,
           },
           updatedAt: new Date().toISOString()
@@ -309,12 +326,14 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }));
 
     // Firestore persistence
-    try {
-      await sendDirectChatMessageToFirestore(convId, newMsg);
-    } catch (e) {
-      console.warn('Failed to persist direct message to Firestore:', e);
+    if (firebaseUser) {
+      try {
+        await sendDirectChatMessageToFirestore(convId, newMsg);
+      } catch (e) {
+        console.warn('Failed to persist direct message to Firestore:', e);
+      }
     }
-  }, []);
+  }, [firebaseUser, user]);
 
   // Create conversation
   const createConversation = useCallback(async (
@@ -323,22 +342,27 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
     memberNames?: string[],
     projectId?: string
   ): Promise<string> => {
+    const ownerId = firebaseUser?.uid || user.id;
+    const ownerName = firebaseUser?.displayName || user.name || 'User';
+    const ownerAvatar = firebaseUser?.photoURL || user.avatar;
     const newId = `conv-${Date.now()}`;
+    const extMembers = (memberNames || []).map((name, i) => ({
+      id: `usr-ext-${i}-${Date.now()}`,
+      name,
+      role: 'Member',
+      status: 'offline' as const,
+    }));
     const newConv: Conversation = {
       id: newId,
       title,
       type,
       members: [
-        { id: INITIAL_USER.id, name: INITIAL_USER.name, avatar: INITIAL_USER.avatar, role: 'Creator', status: 'online' },
-        ...(memberNames || []).map((name, i) => ({
-          id: `usr-ext-${i}-${Date.now()}`,
-          name,
-          role: 'Member',
-          status: 'offline' as const,
-        }))
+        { id: ownerId, name: ownerName, avatar: ownerAvatar, role: 'Creator', status: 'online' },
+        ...extMembers
       ],
-      memberIds: [INITIAL_USER.id, ...(memberNames || []).map((_, i) => `usr-ext-${i}`)],
+      memberIds: [ownerId, ...extMembers.map((m) => m.id)],
       projectId,
+      visibility: 'private',
       isPinned: false,
       isMuted: false,
       createdAt: new Date().toISOString(),
@@ -348,14 +372,16 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setConversations(prev => [newConv, ...prev]);
     setActiveConversationId(newId);
 
-    try {
-      await saveConversationToFirestore(newConv);
-    } catch (e) {
-      console.warn('Firestore conversation save error:', e);
+    if (firebaseUser) {
+      try {
+        await saveConversationToFirestore(newConv);
+      } catch (e) {
+        console.warn('Firestore conversation save error:', e);
+      }
     }
 
     return newId;
-  }, []);
+  }, [firebaseUser, user]);
 
   // Toggle pin conversation
   const togglePinConversation = useCallback((convId: string) => {
@@ -430,20 +456,27 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       confirmedAt: itemData.status === 'confirmed' ? new Date().toISOString() : undefined,
-      createdBy: INITIAL_USER.name,
+      createdBy: firebaseUser?.displayName || user.name || 'User',
+      createdById: firebaseUser?.uid || user.id,
+      workspaceId: itemData.workspaceId,
+      brandId: itemData.brandId,
+      // Default Keep items strictly to private so personal notes never become shared unexpectedly
+      visibility: itemData.visibility || 'private',
       isAiGenerated: itemData.isAiGenerated || false,
     };
 
     setKeepItems(prev => [newItem, ...prev]);
 
-    try {
-      await saveKeepItemToFirestore(newItem);
-    } catch (e) {
-      console.warn('Firestore keep save notice:', e);
+    if (firebaseUser) {
+      try {
+        await saveKeepItemToFirestore(newItem);
+      } catch (e) {
+        console.warn('Firestore keep save notice:', e);
+      }
     }
 
     return newItem;
-  }, [activeProjectId]);
+  }, [activeProjectId, firebaseUser, user]);
 
   // Confirm AI suggestion
   const confirmKeepSuggestion = useCallback(async (itemId: string) => {
@@ -696,25 +729,27 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const allMatches = [...keepMatches, ...meetingMatches, ...chatMatches];
 
-    // Call server AI endpoint to synthesize an executive answer
+    // Call server AI synthesis only when there are authorized matching records in scope
     let aiSynthesis = '';
-    try {
-      const response = await fetch('/api/ai/unified-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query,
-          keepItems: keepItems.slice(0, 15),
-          chatMessages: Object.values(messagesMap).flat().slice(-30),
-          meetingRecords: meetingRecords.slice(0, 5)
-        })
-      });
-      if (response.ok) {
-        const data = await response.json();
-        aiSynthesis = data.synthesis || '';
+    if (allMatches.length > 0 && firebaseUser) {
+      try {
+        const response = await fetch('/api/ai/unified-search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query,
+            keepItems: keepItems.slice(0, 15),
+            chatMessages: Object.values(messagesMap).flat().slice(-30),
+            meetingRecords: meetingRecords.slice(0, 5)
+          })
+        });
+        if (response.ok) {
+          const data = await response.json();
+          aiSynthesis = data.synthesis || '';
+        }
+      } catch (e) {
+        console.warn('AI search synthesis notice:', e);
       }
-    } catch (e) {
-      console.warn('AI search synthesis notice:', e);
     }
 
     const result: UnifiedSearchResult = {
@@ -728,7 +763,7 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setUnifiedSearchResult(result);
     setIsSearching(false);
     return result;
-  }, [keepItems, meetingRecords, messagesMap, conversations]);
+  }, [keepItems, meetingRecords, messagesMap, conversations, firebaseUser]);
 
   const clearUnifiedSearch = useCallback(() => {
     setUnifiedSearchQuery('');

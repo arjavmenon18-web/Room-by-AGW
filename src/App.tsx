@@ -14,10 +14,12 @@ import { NotFoundView } from './components/views/NotFoundView';
 import { ChatView } from './components/views/ChatView';
 import { KeepView } from './components/views/KeepView';
 import { RoomsView } from './components/views/RoomsView';
+import { PortalView } from './components/views/PortalView';
+import { LegalView } from './components/views/LegalView';
 import { UnifiedSearchModal } from './components/modals/UnifiedSearchModal';
 import { RoomRecapModal } from './components/modals/RoomRecapModal';
 
-function parseRoute(pathname: string, search: string): { type: 'home' | 'join' | 'room' | 'chat' | 'keep' | 'rooms' | 'unknown'; code?: string } {
+function parseRoute(pathname: string, search: string): { type: 'home' | 'join' | 'room' | 'chat' | 'keep' | 'rooms' | 'portal' | 'privacy' | 'terms' | 'unknown'; code?: string } {
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
 
   if (cleanPath === '/') {
@@ -32,6 +34,9 @@ function parseRoute(pathname: string, search: string): { type: 'home' | 'join' |
   if (cleanPath === '/chat') return { type: 'chat' };
   if (cleanPath === '/keep') return { type: 'keep' };
   if (cleanPath === '/rooms') return { type: 'rooms' };
+  if (cleanPath === '/portal') return { type: 'portal' };
+  if (cleanPath === '/privacy' || cleanPath === '/privacy-policy') return { type: 'privacy' };
+  if (cleanPath === '/terms' || cleanPath === '/terms-of-service') return { type: 'terms' };
 
   // Match /join/:roomCode (e.g. /join/Room-agw-3073)
   const joinMatch = cleanPath.match(/^\/join\/([A-Za-z0-9-_]+)$/i);
@@ -76,6 +81,12 @@ const AppContent: React.FC = () => {
       setView('keep');
     } else if (route.type === 'rooms') {
       setView('rooms');
+    } else if (route.type === 'portal') {
+      setView('portal');
+    } else if (route.type === 'privacy') {
+      setView('privacy');
+    } else if (route.type === 'terms') {
+      setView('terms');
     } else if (route.type === 'unknown') {
       setView('not-found');
     }
@@ -92,6 +103,12 @@ const AppContent: React.FC = () => {
         setView('keep');
       } else if (route.type === 'rooms') {
         setView('rooms');
+      } else if (route.type === 'portal') {
+        setView('portal');
+      } else if (route.type === 'privacy') {
+        setView('privacy');
+      } else if (route.type === 'terms') {
+        setView('terms');
       } else if (route.type === 'join' || route.type === 'room') {
         if (route.code) {
           joinRoomByIdRef.current(route.code);
@@ -149,6 +166,12 @@ const AppContent: React.FC = () => {
       {view === 'keep' && <KeepView />}
 
       {view === 'rooms' && <RoomsView />}
+
+      {view === 'portal' && <PortalView />}
+
+      {view === 'privacy' && <LegalView page="privacy" />}
+
+      {view === 'terms' && <LegalView page="terms" />}
 
       {view === 'pre-join' && <PreJoinView />}
 

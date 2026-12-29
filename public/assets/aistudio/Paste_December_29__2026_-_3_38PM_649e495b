@@ -1,0 +1,205 @@
+ROOM — FOUNDATION & PRODUCT ARCHITECTURE MASTER PROMPT
+
+Use this as the foundation brief for planning and evolving the existing Room product. Treat the existing live app as the starting point; do not assume its labels correspond to fully implemented features. The prompt is intentionally focused on product foundation, domain model, permissions, workflows, privacy, and implementation direction—not a pixel-level UI specification.
+
+BEGIN MASTER PROMPT
+
+You are acting as a principal product architect, multi-tenant SaaS engineer, security/privacy lead, and product strategist. Help Armen GlobalWorks (AGW) evolve its existing Room web app into a dependable client communication portal. First inspect the current codebase, data model, authentication, deployment, and working product flows. Then propose a foundation and a staged implementation plan grounded in what actually exists. If implementation is requested, make the smallest safe changes that preserve working functionality and verify them with tests.
+
+1. PRODUCT INTENT AND NORTH STAR
+
+Room is to become AGW’s controlled, direct communication and collaboration channel for client businesses and brands. A client should be able to register or accept an invitation, enter a private space associated with its brand, communicate with the AGW people authorized to work with it, receive relevant updates, share materials, understand what AGW needs from it, and find the history of decisions and next steps.
+
+Room is not primarily a video-meeting product, not an open community, and not a Microsoft Teams clone. It should solve AGW’s actual client relationship and delivery needs with less friction than scattered email, chat, file links, and meeting notes. Optimize for clarity, trust, continuity, and fast client participation—not for copying a competitor’s full feature list.
+
+North-star test: for a particular AGW client engagement, the authorized client contacts and AGW team can answer: “What is happening, what do you need from me, what has been decided, who is responsible, and where can I respond?” without exposing another client’s activity or making them navigate an unnecessary enterprise app.
+
+2. EXISTING PRODUCT TO AUDIT AND REUSE
+
+The current public app is at https://room.armenworks.com. Its signed-out home currently presents Room as “a quiet space to meet, create, and collaborate,” with Create a room and Join a room actions. Its navigation includes Home, Chat, Keep, Rooms, global search, settings, and sign-in. The home describes Chat as direct messages, project spaces, and team discussions; Keep as saved decisions, action tasks, and project memory; Rooms as real-time video rooms and persistent meeting records. The signed-out Chat, Keep, and Rooms views currently show empty states. These observations describe the reachable interface only, not proof that any feature is fully implemented behind authentication.
+
+Audit the repository and authenticated product to determine what is genuinely implemented, what is only a placeholder, how data is stored, and what can safely be carried forward. Evaluate the existing capabilities individually:
+- Chat: reuse or adapt direct, project, and group conversation primitives for client-to-AGW communication, with strong workspace scoping.
+- Keep: reuse or adapt as durable decisions, action items, requests, and project memory linked to the relevant brand, project, message, or meeting.
+- Rooms and video meetings: retain as a secondary, useful live-meeting capability, with an appropriate persistent record and links to follow-up decisions/tasks. Do not make meetings the central product experience.
+- Search: preserve the convenience of unified search only if every query is rigorously permission- and tenant-scoped. Search must never reveal another brand’s names, snippets, attachments, metadata, or meeting records.
+- Account and room creation/join flows: assess whether they support the proposed brand/workspace model or need a controlled migration.
+
+Do not claim that functionality works until verified. Do not discard working features just to make the architecture look new. Present a current-state inventory, including gaps and uncertainty, before proposing changes.
+
+3. BUSINESS CONTEXT AND SCOPE
+
+AGW works with external professionals, businesses, and brands and wants a polished, dependable way to work with them. The portal should be flexible enough to support different engagements—such as digital marketing and campaign work, visual promotion and poster design, music distribution, and audio tuning—without hard-coding one service into the platform. Engagement types, project templates, request types, and statuses should be configurable or extendable.
+
+Room is an AGW-operated channel, not a public marketplace or a generic SaaS product for arbitrary companies to communicate with one another. The main relationship is between a client brand and AGW. Client organizations must not discover, message, search, or view one another. A later white-label or multi-provider product would be a separate product decision, not an implicit requirement here.
+
+4. FOUNDATIONAL DOMAIN AND TENANCY MODEL
+
+Design and explain a clear domain model that at minimum distinguishes:
+- AGW platform/master workspace: the control plane for AGW staff, client organizations/brands, configuration, invitations, assignment, and scoped announcements.
+- Client organization: the external business or parent company registering with AGW.
+- Client brand: the individual brand or business identity receiving its own private communication space. One client organization may own multiple brands; each brand’s access and content must be explicitly scoped.
+- Client space/workspace: the private AGW-to-brand collaboration boundary. Decide whether it maps one-to-one with a brand, or whether an organization can have separate spaces per engagement; state the recommendation and migration consequences.
+- Engagement/project: a unit of work within the correct client boundary, such as a campaign or creative project, with its own participants, status, deliverables, requests, milestones, and linked conversation/Keep items/meetings.
+- User identity and memberships: a human account may have separate memberships in AGW or one or more client organizations, but never gains access merely because it has the same email domain or name. Record membership state, role, scope, invitation source, and lifecycle.
+- Conversation, message, announcement, file, task/request, decision/note, meeting, audit event, and notification: each must reference the correct owning workspace/brand and be validated server-side.
+
+Specify canonical identifiers, ownership, foreign-key relationships, tenant boundaries, soft deletion/retention policy assumptions, and how records behave when a user leaves, a brand is disabled, a project is archived, or access is revoked. Explain which records remain for business history and how their visibility is restricted after membership changes.
+
+Use server-authoritative tenant scoping. Never trust a client-provided workspace ID, brand ID, role, file path, or recipient list as proof of authorization. Every query, mutation, search result, export, real-time subscription, notification, and file download must check the authenticated actor’s current membership and the target record’s scope.
+
+5. AGW MASTER WORKSPACE AND STAFF ACCOUNTS
+
+Provide an AGW master workspace/account for platform-level administration, but do not implement staff collaboration by sharing one master login. AGW staff—including the owner and Ray—must have distinct user accounts, attributable actions, and separately manageable permissions. A staff member should be able to sign in with their own identity and work only in the brands/projects to which they are authorized.
+
+Propose a least-privilege role system. At minimum, assess roles such as:
+- Platform owner: manages AGW workspace settings, staff membership, brand records, global configuration, and high-level access assignments.
+- Workspace/platform administrator: manages routine workspace operations but cannot silently impersonate another staff member or bypass client isolation.
+- Client/account lead: manages the assigned client relationship, project state, requests, and routine client communications within the assigned scope.
+- Specialist/contributor: can participate in assigned client spaces/projects and create or update allowed work items and messages.
+- Announcements manager: can create and schedule messages only for the explicitly authorized recipient scope.
+- Internal reviewer/read-only: can see only explicitly assigned content and cannot send or alter records unless separately granted.
+
+Do not hard-code the names above if the existing organization uses different titles. Define permission capabilities and scopes independently from display names so roles can be adjusted. Distinguish global platform administration from access to client conversation/file content. A platform role should not automatically expose every client’s private messages and files. If an owner or other administrator needs access to a specific client space, require an explicit assignment or a deliberately designed, narrow, logged emergency-access path; make the product’s behavior transparent and auditable.
+
+Include a permission matrix for core actions: create/approve client space, invite/disable staff, assign staff to brand/project, see/send messages, upload/download files, create/update tasks and decisions, create meetings, publish announcements, manage client members, export records, archive/delete content, inspect audit history, and access platform settings. Clarify inheritance (organization → brand → project), conflict resolution, and how permissions are revoked promptly.
+
+6. CLIENT BRAND REGISTRATION, APPROVAL, AND ONBOARDING
+
+Design a low-friction, safe client onboarding flow. An external business/brand should be able to register its organization and brand details, verify the account, and request or enter its private AGW communication space. Support an invitation-led path and a public registration/request path if appropriate, but do not let an unverified registrant instantly browse or contact all AGW clients. Specify anti-abuse, rate limiting, email verification, duplicate-brand handling, ownership/authority verification, and an AGW review/activation step where needed.
+
+Define the minimum information needed to create a client organization/brand, which fields are optional, and why each is needed. Avoid requesting sensitive or irrelevant personal information. Do not expose one client’s registration information to another client. Show the client what happens next and how they reach AGW. Provide a secure first-admin flow for each client organization, with invitations for additional client contacts.
+
+Support client contacts with distinct roles, such as client owner/admin, collaborator, approver, and read-only stakeholder. Make approval authority explicit: an approver can approve or reject only within the assigned brand/project scope. A client’s team should be able to collaborate internally only if that is an intentional product feature and the setting is clear; otherwise, keep internal-only client discussions out of AGW-facing threads rather than implying they are private from AGW.
+
+7. PRIVATE COMMUNICATION MODEL
+
+Make the core client communication experience direct and easy to understand. A client should see its AGW relationship, relevant projects, open requests, updates, files, and approved/recorded decisions. Authorized AGW staff should see only the client spaces they have been assigned to.
+
+Specify conversation types and their exact privacy rules. For example:
+- A private brand conversation between authorized client members and assigned AGW staff.
+- A project conversation scoped to one engagement and its explicit participants.
+- Optional client-internal discussion only if clearly separate from AGW-visible conversation.
+- A staff-only internal note only if it is unmistakably labeled, unavailable to client users, and protected by distinct permissions.
+
+Do not imply “private” while exposing content to all AGW staff or all client members. Define membership changes, message edits/deletes, attachments, read receipts if any, message retention, exports, and how audit trails preserve accountability without unnecessarily duplicating sensitive content. Make authorship visible and attributable to an individual account; no staff member should have to speak as a shared master identity.
+
+Support updates and announcements that are distinguishable from one-to-one/project conversation. Give clients clear context about who posted an update, which brand/project it applies to, and whether a response is expected. Avoid noisy duplicate channels when one structured request, announcement, or decision record would be clearer than another chat thread.
+
+8. ANNOUNCEMENTS AND BROADCAST SCOPES
+
+AGW must be able to send an announcement to every eligible brand or to a selected, explicitly defined segment of brands. Design distinct scopes such as all active brands, selected organizations, selected brands, selected project cohorts, or a specific client space. Define who may create, preview, approve, schedule, publish, edit, retract, or archive an announcement.
+
+Before publishing, show the sender an auditable recipient count and a clear description of the selected audience. Ensure selection changes are explicit and prevent accidental “all clients” broadcasts. Record the author, scope, publication time, edits, and delivery outcome. Clients should receive only the announcement addressed to their brand/organization; they must not see the other recipients, recipient list, private client data, or any cross-client reply. Replies, if supported, must route privately to the relevant AGW team/brand, never into a shared conversation visible to other brands. Distinguish platform-wide service notices from marketing/news broadcasts and support notification preferences without weakening essential account/security notices.
+
+9. “WHAT AGW NEEDS FROM ME” — REQUESTS, TASKS, AND DECISIONS
+
+The product should make client needs and next steps legible. Define a small, reliable work-item model for requests/tasks, with a responsible party, status, due date if applicable, linked project, clear description, attachments, and activity history. Support statuses such as draft, awaiting client, awaiting AGW, in progress, approved, blocked, completed, and cancelled only where each has a meaningful owner and transition rule. Avoid arbitrary status sprawl.
+
+Examples include: provide a brief or asset, review a poster, approve campaign copy, confirm a change, supply a distribution detail, or review a deliverable. Allow an AGW staff member to create a client request and the correct client contact to respond or mark it complete. For approvals, capture the approver identity, the exact item/version approved, timestamp, and any comment. Changing the deliverable after approval must create a new review state rather than silently preserving the prior approval.
+
+Use Keep as a candidate for durable decisions, action items, and project memory. Link a Keep item to its original message, meeting, deliverable, or task where possible. Define whether Keep is a personal scratchpad, shared project record, or both; never let a personal note unexpectedly become client-visible. Preserve a visible distinction between internal-only and client-visible records.
+
+10. FILES AND DELIVERABLES
+
+Treat files as tenant-scoped objects, not as public links. Define secure upload, storage, download, preview, versioning, naming, size/type limits, malware scanning where available, access expiry, and deletion/retention rules. Enforce authorization at download time as well as upload time. Never use guessable public object URLs for private client files; use short-lived signed access or an equivalent protected delivery path. Prevent a URL copied from one client space from granting access to another.
+
+Support deliverable versions and approval history where useful. A client must be able to tell which file is current, whether it is a draft or final, and whether approval applies to this precise version. Ensure attachments in messages, Keep items, tasks, and meetings inherit the correct scope and cannot leak through previews, thumbnails, exports, search indices, logs, or notification snippets.
+
+11. ROOMS AND VIDEO MEETINGS AS A SECONDARY CAPABILITY
+
+Retain video meetings as an optional tool for live collaboration, not the main reason a client uses Room. Define how a meeting is created within a client/project context, who can invite or join, how join links expire or are revoked, whether guests need accounts, and how meeting metadata and records remain scoped. Decide what “persistent meeting records” means after auditing the actual implementation: meeting metadata, attendance, notes, transcript/recording, or some subset. Do not record or retain audio/video/transcripts without an explicit product and consent decision. Do not promise recording if the capability is not implemented.
+
+After a meeting, support a concise follow-up: decisions, owners, tasks, and links back to the meeting. Avoid making a meeting recording or transcript searchable to anyone not authorized for that client/project. Meetings should work smoothly when needed, while messaging and project continuity remain valuable even when no meeting occurs.
+
+12. NOTIFICATIONS AND CLIENT ACCESSIBILITY
+
+Design notification events around real client actions: invitation, new relevant message, announcement, request/approval due, meeting invitation/change, and access/security changes. In-app notifications should route to the correct scoped item. Email notifications may contain minimal context and a secure link, not sensitive content or attachments by default. Never put one client’s name, messages, or project data in another client’s notifications. Define digest and preference controls, quiet hours or equivalent where appropriate, delivery retry behavior, and how users can tell whether an action was delivered or merely queued.
+
+The portal should be usable on mobile and desktop, fast to join, understandable to non-technical clients, keyboard-accessible, and resilient to slow connections. Keep account recovery and invitation flows straightforward. Do not require clients to learn a large collaboration suite before they can respond to a simple AGW request.
+
+13. SECURITY, PRIVACY, AND TRUST REQUIREMENTS
+
+Use least privilege and defense in depth. Specify authentication/session management, email verification, secure account recovery, optional MFA strategy, session revocation, CSRF/XSS protections, input validation, rate limiting, abuse controls, and secure secrets/configuration. Protect against IDOR/BOLA, tenant confusion, privilege escalation, mass assignment, stored/reflected injection, malicious file uploads, insecure direct object references, unsafe signed-link reuse, and cross-tenant leaks through caches or search.
+
+Authorization must be checked server-side on every relevant request and real-time channel. Use row-level security or an equivalent strong database-level guard where the stack supports it, backed by application checks and tests. Tenant identifiers should be explicit in data and authorization context. Ensure background jobs, exports, webhooks, notification workers, search indexing, and analytics respect the same scope as the web application.
+
+Maintain a privacy-aware audit log for material events: sign-in/security changes, invitations, membership/role changes, client-space access changes, announcement publishing, file access where appropriate, approvals, exports, administrative access, and deletion/archive operations. Log who did what, when, in which scope, and the outcome, without logging message bodies, secrets, credentials, or file contents unnecessarily. Define retention and access to logs.
+
+Specify backup, recovery, incident response, access revocation, export/deletion request handling, and data retention in plain operational terms. Keep the system’s privacy statements aligned with actual behavior. Do not use client messages/files for AI training or unrelated analytics by default; any future AI processing should be a separate, explicit feature with scope, consent, retention, and access controls documented.
+
+14. SEARCH, REAL-TIME, AND DATA BOUNDARIES
+
+Unified search is valuable only if it is safe. Define searchable objects and fields, indexing lifecycle, permission-aware filtering before results are returned, stale membership revocation behavior, pagination, and deletion/index cleanup. Search must not reveal even a title, sender, snippet, file name, count, or existence of another client’s content. Search access tests must include direct URL/API attempts and a user whose membership was just revoked.
+
+For real-time chat/presence/updates, authorize subscriptions against the current membership and scope. Re-check or invalidate subscriptions on role changes, session revocation, workspace disablement, and account removal. Do not rely on hiding a message in the UI when the server or socket still emits it.
+
+Propose a concise database/schema outline and API/service boundaries for organizations, brands, workspaces, projects, memberships, roles/permissions, conversations, messages, announcements, requests/tasks, decisions/Keep, files/versions, meetings, notifications, and audit events. Clearly label the source of truth for each entity. Address idempotency for invitation acceptance, announcement delivery, and important status changes.
+
+15. ADMINISTRATION AND OPERATIONS
+
+Provide AGW with operational tools to create/verify/activate/disable client organizations and brands; see staff assignments; add or revoke a staff member; assign/unassign project responsibility; review onboarding requests; manage announcement audiences; troubleshoot delivery; and audit material access. Administrative views must themselves be permission-scoped. Deactivating a client or staff account should revoke active sessions and future data access promptly, while retaining records according to policy.
+
+Define escalation for a client needing account recovery or a wrong-brand assignment. Avoid impersonation as a routine support shortcut. If any supervised “view as” or emergency access is proposed, require a reason, restricted duration, clear UI indicator, audit event, and client-facing policy; make the default recommendation no hidden impersonation.
+
+16. MIGRATION AND BACKWARD COMPATIBILITY
+
+Do not assume there is existing customer data. Inspect current storage, schema, accounts, conversations, saved items, rooms, and meeting records. Build a migration inventory and map legacy records only when ownership and intended privacy scope can be determined safely. Never guess which client a legacy room belongs to. Quarantine or leave unmapped records inaccessible to client tenants until an authorized administrator resolves their ownership.
+
+Preserve existing URLs and working flows where practical, especially existing sign-in and room access. If a route, session model, or data shape must change, provide a clear migration path, backwards-compatible transition where feasible, and rollback plan. Include backups, dry-run counts, data validation, migration idempotency, and tests proving that migrated data stays in the intended workspace. Do not silently expose legacy global content to newly registered clients.
+
+17. PRODUCT MEASUREMENT AND QUALITY
+
+Propose a small set of meaningful metrics without collecting unnecessary personal content: invitation acceptance, onboarding completion, time to first client response, open request aging, announcement delivery, successful task/approval completion, active client spaces, and client-reported friction. Define event privacy, aggregation, retention, and role access. Do not optimize for raw message volume or daily engagement at the expense of usefulness.
+
+Set quality targets for availability, response time, backup recovery, accessibility, and security only after understanding the current hosting and scale. State assumptions and choose proportionate targets rather than inventing scale requirements. Include monitoring for authentication failures, cross-tenant authorization denials, mail/notification failures, file processing errors, and meeting join problems without capturing sensitive content.
+
+18. IMPLEMENTATION PHASING
+
+Recommend a staged roadmap that produces a useful and safe client portal early. A sensible order to evaluate is:
+1) audit and tenant/security foundation; define organization, brand, workspace, memberships, staff identities, and permission tests;
+2) onboarding and private client space with assigned AGW staff;
+3) client/AGW messaging and scoped file exchange;
+4) announcements with explicit audience targeting and audit;
+5) requests, approvals, and Keep/decision linkage;
+6) notifications and robust search;
+7) reuse and integrate Rooms/video where it is already dependable;
+8) operational hardening, exports/retention, analytics, and refinements.
+
+This order is a proposal, not a reason to defer a capability that is already safely implemented. For each phase, specify user value, dependencies, data changes, security gates, test coverage, rollout/feature flags, migration needs, and measurable acceptance criteria. Identify what must be explicitly decided by the owner before building (for example, client registration approval policy, which staff can view each brand, client-internal discussion policy, file retention, and whether meeting records include recordings/transcripts). Do not block the entire architecture on aesthetic choices.
+
+19. ACCEPTANCE TESTS — MAKE PRIVACY AND PERMISSIONS TESTABLE
+
+Provide executable or clearly implementable tests for at least these cases:
+- A client user from Brand A cannot list, read, search, download, subscribe to, or infer the existence of Brand B’s messages, files, projects, Keep items, meetings, members, announcements, or metadata, even by guessing IDs or changing request parameters.
+- An AGW staff member assigned to Brand A cannot access Brand B merely by changing a URL or workspace identifier.
+- A staff member can be assigned to multiple brands without merging their data boundaries; removing one assignment promptly removes access to that brand while preserving valid access to others.
+- Creating a new client brand does not expose it to other clients; the right AGW admin/account lead can manage it and assign staff.
+- Global and selected-brand announcements are delivered only to the intended audience; recipient identities remain hidden across client brands; replies route to the correct private space.
+- A client approval records the exact deliverable version, approver, time, and comment; replacing the file invalidates or reopens the relevant approval as designed.
+- File access is checked at upload, preview, and download; expired/revoked access fails; guessed paths and stale signed URLs do not bypass tenant checks.
+- Search results, notifications, exports, caches, background jobs, and real-time events obey the same membership boundaries as ordinary reads.
+- Staff actions are attributed to individual staff accounts; no shared-login attribution or silent master-account content access exists.
+- Leaving, disabling, archiving, or revoking a user/workspace has defined, tested consequences for sessions, records, and audit history.
+- Legacy content with unknown ownership is not assigned to a client by guesswork and does not become publicly visible.
+
+20. REQUIRED ARCHITECTURE OUTPUT
+
+Return the work in this order:
+A. Current-state audit: actual working features, placeholder features, stack/storage/auth findings, and uncertainties.
+B. Product recommendation: concise statement of Room’s role in AGW’s client workflow and what not to build.
+C. Domain/tenancy diagram and entity relationships.
+D. Role and permission matrix, including organization/brand/project scope inheritance.
+E. Client registration/invitation and staff assignment flows, with edge cases.
+F. Communication/request/announcement/file/meeting lifecycle definitions.
+G. Proposed schema and API/service boundaries, including authorization checks.
+H. Security/privacy threat model and the test plan, with cross-tenant tests treated as release blockers.
+I. Existing-feature reuse and data migration/rollback plan.
+J. Phased roadmap, acceptance criteria, risks, dependencies, and the exact decisions needed from the owner.
+K. Only a brief section of UI implications: keep onboarding and client access obvious, make private/public-to-client/internal boundaries unmistakable, retain Room’s premium feel, and allow the visual identity to become more playful/funky without allowing visual redesign to substitute for product/security foundations.
+
+21. DESIGN GUARDRAILS
+
+Be practical and specific. Separate confirmed facts from assumptions. Do not invent capabilities, users, clients, or data. Do not build every possible collaboration feature. Do not expose client content across brands for convenience. Do not use the master account as a shared team login. Do not treat a global announcement as a group chat. Do not make video mandatory. Do not treat Keep as shared by default until its visibility model is defined. Do not promise security based only on frontend filtering. Prioritize a small set of coherent workflows that make working with AGW easier and more trustworthy.
+
+END MASTER PROMPT

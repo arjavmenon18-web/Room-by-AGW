@@ -1,6 +1,6 @@
 import React from 'react';
 import { useMeeting } from '../context/MeetingContext';
-import { Settings as SettingsIcon, Search, MessageSquare, Bookmark, Video, Home } from 'lucide-react';
+import { Settings as SettingsIcon, Search, MessageSquare, Bookmark, Video, Home, Building2 } from 'lucide-react';
 import { AppView } from '../types';
 
 interface HeaderProps {
@@ -34,6 +34,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSettings, onOpenSearch }) 
 
   const navLinks: { id: AppView; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'home', label: 'Home', icon: Home },
+    { id: 'portal', label: 'Portal', icon: Building2 },
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'keep', label: 'Keep', icon: Bookmark },
     { id: 'rooms', label: 'Rooms', icon: Video },

@@ -318,6 +318,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
             ROOM
           </span>
         </div>
+        <div className="flex items-center space-x-4">
+          <a
+            href="/privacy"
+            onClick={(e) => {
+              e.preventDefault();
+              try { window.history.pushState(null, '', '/privacy'); } catch {}
+              setView('privacy');
+            }}
+            className="hover:text-[#148b94] transition-colors"
+          >
+            Privacy
+          </a>
+          <a
+            href="/terms"
+            onClick={(e) => {
+              e.preventDefault();
+              try { window.history.pushState(null, '', '/terms'); } catch {}
+              setView('terms');
+            }}
+            className="hover:text-[#148b94] transition-colors"
+          >
+            Terms
+          </a>
+        </div>
         <span className="font-mono text-[10px] tracking-widest uppercase opacity-60">
           AGW
         </span>
