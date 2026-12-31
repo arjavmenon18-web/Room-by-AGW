@@ -1,11 +1,14 @@
 /**
- * ROOM by Armen GlobalWorks (AGW)
- * Multi-Tenant Client Portal Domain Model & Capability-Based RBAC Types
+ * ROOM by Armen GlobalWorks
+ * Multi-Tenant Workspace, Optional Code-Gated AGW Client Channel & Capability RBAC Types
  */
+
+export const MAX_WORKSPACE_MEMBERS = 10;
 
 export type PlatformRole =
   | 'platform_owner'
   | 'platform_admin'
+  | 'acting_manager' // Scoped AGW staff role (e.g., Ray Johns: routine client communication)
   | 'announcements_manager'
   | 'none';
 
@@ -14,7 +17,13 @@ export type StaffWorkspaceRole =
   | 'specialist'
   | 'reviewer';
 
+// General brand workspace roles (new spec) + backward-compatible client aliases
 export type ClientWorkspaceRole =
+  | 'owner'
+  | 'admin'
+  | 'editor'
+  | 'member'
+  | 'viewer'
   | 'client_admin'
   | 'client_collaborator'
   | 'client_approver'
@@ -32,12 +41,19 @@ export type PlatformCapability =
   | 'onboarding:review'
   | 'announcements:all_brands'
   | 'announcements:manage'
+  | 'agw_codes:issue'
+  | 'agw_codes:revoke'
+  | 'agw_codes:list'
+  | 'client_channel:respond'
   | 'audit:read'
   | 'emergency_access:request'
   | 'legacy:quarantine_manage';
 
 export type WorkspaceCapability =
   | 'workspace:read'
+  | 'workspace:settings'
+  | 'workspace:export'
+  | 'workspace:delete'
   | 'members:manage'
   | 'projects:manage'
   | 'messages:read'
@@ -49,6 +65,7 @@ export type WorkspaceCapability =
   | 'requests:create'
   | 'requests:respond'
   | 'requests:approve'
+  | 'agw_channel:redeem'
   | 'keep:read_shared'
   | 'keep:write_shared'
   | 'keep:read_internal'
@@ -64,6 +81,17 @@ export type RecordVisibility = 'private' | 'shared' | 'internal';
 
 export type LifecycleStatus = 'active' | 'pending_review' | 'disabled' | 'archived';
 
+export type StaffAvailabilityStatus = 'active' | 'away' | 'queued';
+
+export interface StaffProfile {
+  userId: string;
+  displayName: string;
+  primaryTitle: string;
+  secondaryTitle?: string;
+  availability: StaffAvailabilityStatus;
+  updatedAt: string;
+}
+
 export interface PortalUser {
   id: string; // Firebase Auth UID or server-verified account ID
   email: string;
@@ -72,8 +100,35 @@ export interface PortalUser {
   emailVerified: boolean;
   isStaff: boolean;
   platformRole: PlatformRole;
+  staffTitle?: string;
+  staffSecondaryTitle?: string;
+  availability?: StaffAvailabilityStatus;
   status: 'active' | 'disabled';
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicProfile {
+  userId: string;
+  slug: string;
+  visibility: 'unlisted' | 'public';
+  displayName: string;
+  bio: string;
+  website: string;
+  roleTitle: string;
+  showDisplayName: boolean;
+  showBio: boolean;
+  showWebsite: boolean;
+  showRole: boolean;
+  updatedAt: string;
+}
+
+export interface PublicProfileView {
+  slug: string;
+  displayName?: string;
+  bio?: string;
+  website?: string;
+  roleTitle?: string;
   updatedAt: string;
 }
 
@@ -90,7 +145,7 @@ export interface PortalOrganization {
 export interface PortalBrand {
   id: string;
   organizationId: string;
-  workspaceId: string; // 1:1 with private client space
+  workspaceId: string; // 1:1 with private brand workspace
   name: string;
   slug: string;
   status: LifecycleStatus;
@@ -101,14 +156,42 @@ export interface PortalBrand {
 
 export interface PortalWorkspace {
   id: string;
-  kind: 'client_brand';
+  kind: 'client_brand' | 'agw_master';
   organizationId: string;
   brandId: string;
   name: string;
   status: LifecycleStatus;
   clientInternalDiscussionEnabled: boolean;
+  memberLimit?: number; // Defaults to MAX_WORKSPACE_MEMBERS (10)
+  // Optional AGW verified client relationship (ONLY activated via code redemption)
+  agwVerified?: boolean;
+  agwChannelActive?: boolean;
+  agwVerifiedAt?: string;
+  agwVerifiedByCodeId?: string;
+  agwRevokedAt?: string;
+  deletionRequestedAt?: string;
+  deletionRequestedBy?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AgwVerificationCode {
+  id: string;
+  codeHash: string; // SHA-256 hash; raw verification code is NEVER stored
+  codeHint: string; // Last 4 characters only for operator identification
+  label: string;
+  targetBrandHint?: string;
+  status: 'active' | 'redeemed' | 'expired' | 'revoked';
+  issuedBy: string;
+  issuedByName: string;
+  assignedStaffUserId?: string;
+  expiresAt: string;
+  redeemedAt?: string;
+  redeemedWorkspaceId?: string;
+  redeemedByUserId?: string;
+  revokedAt?: string;
+  revokedBy?: string;
+  createdAt: string;
 }
 
 export interface PortalProject {
@@ -118,7 +201,7 @@ export interface PortalProject {
   organizationId: string;
   title: string;
   description: string;
-  engagementType: string; // Configurable label (e.g., campaign, design, distribution, audio)
+  engagementType: string;
   status: 'active' | 'paused' | 'completed' | 'archived';
   createdBy: string;
   createdAt: string;
@@ -222,7 +305,7 @@ export interface WorkRequest {
   projectId?: string;
   title: string;
   description: string;
-  requestType: string; // e.g., brief, review, copy_approval, asset_supply, general
+  requestType: string;
   status: WorkRequestStatus;
   responsibleSide: 'agw' | 'client';
   assignedToUserId?: string;
@@ -260,8 +343,8 @@ export interface PortalAnnouncement {
   body: string;
   kind: 'service_notice' | 'update';
   audienceType: AnnouncementAudienceType;
-  targetIds: string[]; // org IDs, brand IDs, or workspace IDs depending on audienceType
-  resolvedWorkspaceIds: string[]; // server-computed audience snapshot at publish time
+  targetIds: string[];
+  resolvedWorkspaceIds: string[];
   recipientCount: number;
   expectsResponse: boolean;
   status: 'draft' | 'published' | 'retracted' | 'archived';
@@ -314,7 +397,7 @@ export interface PortalNotification {
   id: string;
   recipientUserId: string;
   workspaceId?: string;
-  kind: 'invitation' | 'request' | 'approval' | 'announcement' | 'meeting' | 'access_change' | 'message';
+  kind: 'invitation' | 'request' | 'approval' | 'announcement' | 'meeting' | 'access_change' | 'message' | 'agw_verification';
   title: string;
   targetRoute: string;
   read: boolean;
@@ -344,6 +427,8 @@ export interface InboxThreadSummary {
   actorType: 'agw_staff' | 'client' | 'emergency';
   capabilities: WorkspaceCapability[];
   isEmergencyAccess?: boolean;
+  agwVerified?: boolean;
+  agwChannelActive?: boolean;
   lastMessage: {
     id: string;
     senderName: string;
@@ -369,6 +454,19 @@ export interface LegacyQuarantineRecord {
   discoveredAt: string;
 }
 
+export interface AgwAvailabilityInfo {
+  status: StaffAvailabilityStatus;
+  headline: string;
+  note: string;
+  activeStaffCount: number;
+  staffRoster: Array<{
+    displayName: string;
+    primaryTitle: string;
+    secondaryTitle?: string;
+    availability: StaffAvailabilityStatus;
+  }>;
+}
+
 export interface PortalMeResponse {
   authenticated: boolean;
   needsOwnerBootstrap: boolean;
@@ -383,6 +481,10 @@ export interface PortalMeResponse {
     actorType: 'agw_staff' | 'client' | 'emergency';
     capabilities: WorkspaceCapability[];
     isEmergencyAccess?: boolean;
+    memberCount?: number;
+    pendingInviteCount?: number;
+    memberLimit?: number;
   }>;
   unreadNotifications: number;
+  featureFlags?: Record<string, { enabled: boolean; stage: 'live' | 'beta' | 'planned'; label: string }>;
 }

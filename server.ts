@@ -8,6 +8,15 @@ import { createServer as createViteServer } from 'vite';
 import { signalingServer } from './server/signaling';
 import { roomManager } from './server/rooms';
 import { createPortalRouter } from './server/portalRoutes';
+import { createBrandMailRouter } from './server/brandMailRoutes';
+import { createFeedbackRouter } from './server/feedbackRoutes';
+import { createInvoiceRouter } from './server/invoiceRoutes';
+import {
+  createRateLimiter,
+  createRequireAuthMiddleware,
+  verifyFirebaseIdToken,
+  type AuthedRequest,
+} from './server/auth';
 
 dotenv.config();
 
@@ -17,10 +26,33 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-app.use(express.json({ limit: '10mb' }));
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req: any, _res, buf) => {
+      if (req.originalUrl && req.originalUrl.includes('/webhooks/')) {
+        req.rawBody = buf.toString('utf8');
+      }
+    },
+  })
+);
 
 // Multi-tenant client portal API (server-authoritative RBAC & tenant scoping)
 app.use('/api/portal', createPortalRouter());
+
+// ROOM Brand Mail & Identity API (DNS verification, provider adapter, fail-closed webhooks)
+app.use('/api/brand-mail', createBrandMailRouter());
+
+// ROOM Feedback, Review & Versioned Approvals API
+app.use('/api/feedback', createFeedbackRouter());
+
+// ROOM Invoice Generator & Immutable Snapshots API
+app.use('/api/invoices', createInvoiceRouter());
+
+const requireAuth = createRequireAuthMiddleware(verifyFirebaseIdToken);
+const roomCreateLimiter = createRateLimiter(20, 15 * 60 * 1000);
+const roomLookupLimiter = createRateLimiter(60, 15 * 60 * 1000);
+const aiLimiter = createRateLimiter(30, 15 * 60 * 1000);
 
 // Health check and system status
 app.get('/api/health', (req, res) => {
@@ -47,14 +79,17 @@ app.get('/api/signaling/status', (req, res) => {
   });
 });
 
-// Room creation endpoint
-app.post('/api/rooms', (req, res) => {
+// Room creation endpoint (requires signed-in user; hostId derived from verified account when omitted)
+app.post('/api/rooms', requireAuth, roomCreateLimiter, (req: AuthedRequest, res) => {
   const { id, name, hostId, hostName, workspaceId, brandId, projectId } = req.body || {};
+  const verifiedHostId = req.actor!.uid;
+  const resolvedHostName =
+    (typeof hostName === 'string' && hostName.trim()) || req.actor!.displayName || 'Room Host';
   const room = roomManager.createRoom({
     id,
     name,
-    hostId: hostId || 'host-user',
-    hostName: hostName || 'Room Host',
+    hostId: verifiedHostId,
+    hostName: resolvedHostName,
     workspaceId: typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : undefined,
     brandId: typeof brandId === 'string' && brandId.trim() ? brandId.trim() : undefined,
     projectId: typeof projectId === 'string' && projectId.trim() ? projectId.trim() : undefined,
@@ -79,8 +114,8 @@ app.post('/api/rooms', (req, res) => {
   });
 });
 
-// Room validation & lookup endpoint
-app.get('/api/rooms/:id', (req, res) => {
+// Room validation & lookup endpoint (rate-limited)
+app.get('/api/rooms/:id', roomLookupLimiter, (req, res) => {
   const roomId = req.params.id;
   const result = roomManager.validateRoom(roomId);
   if (!result.valid || !result.room) {
@@ -108,8 +143,8 @@ app.get('/api/rooms/:id', (req, res) => {
   });
 });
 
-// Room join verification endpoint (Join existing room strictly)
-app.post('/api/rooms/:id/join', (req, res) => {
+// Room join verification endpoint (join existing room strictly; rate-limited)
+app.post('/api/rooms/:id/join', roomLookupLimiter, (req, res) => {
   const roomId = req.params.id;
   const { userId, sessionId, name } = req.body || {};
   const result = roomManager.validateRoom(roomId);
@@ -157,7 +192,7 @@ function getGenAI(): GoogleGenAI | null {
 }
 
 // AI Meeting Summarization & Insights endpoint
-app.post('/api/ai/summarize', async (req, res) => {
+app.post('/api/ai/summarize', requireAuth, aiLimiter, async (req, res) => {
   try {
     const { roomName, notes, messages, participants } = req.body;
 
@@ -227,7 +262,7 @@ Respond in clean, modern Markdown. Do not invent facts, people, or companies not
 });
 
 // AI Q&A Assistant endpoint
-app.post('/api/ai/ask', async (req, res) => {
+app.post('/api/ai/ask', requireAuth, aiLimiter, async (req, res) => {
   try {
     const { question, roomContext } = req.body;
     const ai = getGenAI();
@@ -258,7 +293,7 @@ Provide a helpful, neutral, and professional response. Do not invent fictional c
 
 // AI Intelligent Extraction for ROOM Keep
 // Analyzes meeting transcript/notes/chat and extracts high-signal Ideas, Decisions, Tasks, References, Questions
-app.post('/api/ai/extract-keep', async (req, res) => {
+app.post('/api/ai/extract-keep', requireAuth, aiLimiter, async (req, res) => {
   try {
     const { text, notes, messages, roomTitle, participants } = req.body;
 
@@ -376,7 +411,7 @@ ${combinedSource}`;
 });
 
 // AI Classify single Keep item from Chat or Note
-app.post('/api/ai/classify-keep', async (req, res) => {
+app.post('/api/ai/classify-keep', requireAuth, aiLimiter, async (req, res) => {
   try {
     const { text, context } = req.body;
     const ai = getGenAI();
@@ -437,7 +472,7 @@ Return a JSON object:
 });
 
 // AI Unified Search Across Everything (Chat, Meetings, Keep, Projects)
-app.post('/api/ai/unified-search', async (req, res) => {
+app.post('/api/ai/unified-search', requireAuth, aiLimiter, async (req, res) => {
   try {
     const { query, keepItems, chatMessages, meetingRecords } = req.body;
     const ai = getGenAI();

@@ -17,11 +17,19 @@ import {
   UserPlus,
   Ban,
   MessageSquare,
+  BadgeCheck,
+  Download,
+  Trash2,
+  EyeOff,
 } from 'lucide-react';
 import { useMeeting } from '../../context/MeetingContext';
 import { portalApi } from '../../services/portalApi';
 import { PortalInbox } from '../portal/PortalInbox';
+import { AgwVerificationCard } from '../portal/AgwVerificationCard';
+import { PublicProfilePanel } from '../portal/PublicProfilePanel';
+import { MAX_WORKSPACE_MEMBERS } from '../../types/portal';
 import type {
+  AgwAvailabilityInfo,
   AnnouncementAudienceType,
   ClientFacingAnnouncement,
   OnboardingRequest,
@@ -32,6 +40,7 @@ import type {
   PortalOrganization,
   PortalProject,
   PortalWorkspace,
+  StaffAvailabilityStatus,
   WorkRequest,
   WorkspaceRole,
   AuditEvent,
@@ -45,8 +54,12 @@ interface WorkspaceSummary {
   actorType: 'agw_staff' | 'client' | 'emergency';
   capabilities: string[];
   isEmergencyAccess?: boolean;
+  memberCount: number;
+  pendingInviteCount: number;
+  memberLimit: number;
   projects: PortalProject[];
   requests: WorkRequest[];
+  pendingInvitations: Array<{ id: string; email: string; role: string; expiresAt: string }>;
   members: Array<{
     id: string;
     userId: string;
@@ -59,7 +72,7 @@ interface WorkspaceSummary {
 }
 
 export const PortalView: React.FC = () => {
-  const { firebaseUser, signInWithGoogleAuth, startMeeting, atmosphere } = useMeeting();
+  const { firebaseUser, signInWithGoogleAuth, isSigningIn, authError, startMeeting, atmosphere, setView } = useMeeting();
   const isDark = atmosphere === 'obsidian';
 
   const [me, setMe] = useState<PortalMeResponse | null>(null);
@@ -67,11 +80,13 @@ export const PortalView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'messages' | 'space' | 'control' | 'audit'>('messages');
+  const [activeTab, setActiveTab] = useState<'space' | 'messages' | 'profile' | 'control' | 'audit'>('space');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [wsSummary, setWsSummary] = useState<WorkspaceSummary | null>(null);
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [registering, setRegistering] = useState(false);
+  const [availability, setAvailability] = useState<AgwAvailabilityInfo | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
 
   // Admin state
   const [adminOverview, setAdminOverview] = useState<{
@@ -81,10 +96,17 @@ export const PortalView: React.FC = () => {
     allUsers: Array<{ id: string; email: string; displayName: string; isStaff: boolean; platformRole: string }>;
     memberships: PortalMembership[];
     onboardingRequests: OnboardingRequest[];
+    verificationCodes: Array<{ id: string; codeHint: string; label: string; targetBrandHint?: string; status: string; expiresAt: string; redeemedWorkspaceId?: string }>;
     legacyQuarantine: Array<{ id: string; recordType: string; legacyId: string; label: string; status: string }>;
   } | null>(null);
   const [adminAnnouncements, setAdminAnnouncements] = useState<PortalAnnouncement[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+
+  // AGW verification code issuance (staff)
+  const [agwCodeLabel, setAgwCodeLabel] = useState('');
+  const [agwCodeBrandHint, setAgwCodeBrandHint] = useState('');
+  const [agwCodeHours, setAgwCodeHours] = useState(72);
+  const [issuedAgwCode, setIssuedAgwCode] = useState<string | null>(null);
 
   // Public / onboarding forms
   const [orgNameInput, setOrgNameInput] = useState('');
@@ -103,7 +125,7 @@ export const PortalView: React.FC = () => {
   const [inviteScope, setInviteScope] = useState<'workspace' | 'platform'>('workspace');
   const [inviteTargetWs, setInviteTargetWs] = useState('');
   const [inviteActorType, setInviteActorType] = useState<'client' | 'agw_staff'>('client');
-  const [inviteRole, setInviteRole] = useState<string>('client_admin');
+  const [inviteRole, setInviteRole] = useState<string>('member');
   const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null);
   const [emgReason, setEmgReason] = useState('');
 
@@ -135,13 +157,22 @@ export const PortalView: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await portalApi.getMe();
-      setMe(data);
-      if (data.workspaces.length > 0) {
+      const [data, avail] = await Promise.all([
+        portalApi.getMe(),
+        portalApi.getAgwAvailability().catch(() => null),
+      ]);
+      const workspacesList = Array.isArray(data?.workspaces) ? data.workspaces : [];
+      setMe({
+        ...data,
+        platformCapabilities: Array.isArray(data?.platformCapabilities) ? data.platformCapabilities : [],
+        workspaces: workspacesList,
+      });
+      if (avail) setAvailability(avail);
+      if (workspacesList.length > 0) {
         setSelectedWorkspaceId((prev) =>
-          prev && data.workspaces.some((w) => w.workspace.id === prev)
+          prev && workspacesList.some((w) => w.workspace?.id === prev)
             ? prev
-            : data.workspaces[0].workspace.id
+            : workspacesList[0].workspace.id
         );
       } else {
         setSelectedWorkspaceId(null);
@@ -149,6 +180,7 @@ export const PortalView: React.FC = () => {
       }
     } catch (err: any) {
       setError(err?.message || 'Could not load portal status.');
+      setMe(null);
     } finally {
       setLoading(false);
     }
@@ -216,11 +248,11 @@ export const PortalView: React.FC = () => {
   }, [activeTab, me, loadAdminData, loadAudit]);
 
   const cardClass = isDark
-    ? 'bg-[#1a1816] border-[#2d2923] text-[#f5f1ea]'
-    : 'bg-[#fdfcf9] border-[#e2dcd0] text-[#1a1917]';
+    ? 'bg-[#181E1E] border-[#3D6B6D] text-[#F5F1EA] shadow-[0_4px_0_#071213]'
+    : 'bg-[#FCFBF7] border-[#10383A] text-[#10383A] shadow-[0_4px_0_#10383A]';
   const inputClass = isDark
-    ? 'bg-[#141312] border-[#312d26] text-[#f5f1ea] placeholder:text-[#7a7366]'
-    : 'bg-white border-[#d9d2c4] text-[#1a1917] placeholder:text-[#968e82]';
+    ? 'bg-[#121717] border-[#315658] text-[#F5F1EA] placeholder:text-[#7A9293]'
+    : 'bg-[#FCFBF7] border-[#10383A]/45 text-[#10383A] placeholder:text-[#5B787A]';
 
   const handleSubmitOnboarding = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -265,12 +297,67 @@ export const PortalView: React.FC = () => {
       if (res?.workspace?.id) {
         setSelectedWorkspaceId(res.workspace.id);
       }
-      setActiveTab('messages');
-      flash('Your company space is ready. You can message Armen GlobalWorks directly now.');
+      setActiveTab('space');
+      flash('Your private brand workspace is ready. You can invite up to 10 people or redeem an AGW client code anytime.');
     } catch (err: any) {
       setError(err.message);
     } finally {
       setRegistering(false);
+    }
+  };
+
+  const handleIssueAgwCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agwCodeLabel.trim()) return;
+    setError(null);
+    setIssuedAgwCode(null);
+    try {
+      const res = await portalApi.issueAgwCode({
+        label: agwCodeLabel.trim(),
+        targetBrandHint: agwCodeBrandHint.trim() || undefined,
+        expiresInHours: agwCodeHours,
+      });
+      setIssuedAgwCode(res.rawCode);
+      setAgwCodeLabel('');
+      setAgwCodeBrandHint('');
+      flash('One-time AGW verification code issued. Copy it now — raw codes are never stored.');
+      await loadAdminData();
+    } catch (err: any) {
+      setError(err?.message || 'Could not issue AGW code.');
+    }
+  };
+
+  const handleExportWorkspace = async () => {
+    if (!selectedWorkspaceId) return;
+    setError(null);
+    try {
+      const res = await portalApi.exportWorkspace(selectedWorkspaceId);
+      const blob = new Blob([JSON.stringify(res.export, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `room-workspace-${selectedWorkspaceId}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      flash('Workspace export downloaded.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not export workspace.');
+    }
+  };
+
+  const handleRequestDeletion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedWorkspaceId) return;
+    setError(null);
+    try {
+      const res = await portalApi.requestWorkspaceDeletion(selectedWorkspaceId, deleteConfirmName);
+      setDeleteConfirmName('');
+      flash(res.retentionNote || 'Workspace disabled and queued for deletion review.');
+      await loadMe();
+    } catch (err: any) {
+      setError(err?.message || 'Could not request workspace deletion.');
     }
   };
 
@@ -471,28 +558,47 @@ export const PortalView: React.FC = () => {
     }
   };
 
-  const isPlatformAdmin = Boolean(me?.platformCapabilities && me.platformCapabilities.length > 0);
-  const canCreateProject = Boolean(wsSummary?.capabilities.includes('projects:manage'));
-  const canCreateRequest = Boolean(wsSummary?.capabilities.includes('requests:create'));
-  const canApproveRequest = Boolean(wsSummary?.capabilities.includes('requests:approve'));
-  const canSendMessage = Boolean(wsSummary?.capabilities.includes('messages:send'));
+  const platformCaps = Array.isArray(me?.platformCapabilities) ? me!.platformCapabilities : [];
+  const workspacesList = Array.isArray(me?.workspaces) ? me!.workspaces : [];
+  const isPlatformAdmin = platformCaps.length > 0;
+  const activeWsItem = workspacesList.find((w) => w.workspace?.id === selectedWorkspaceId) || workspacesList[0] || null;
+  const canCreateProject = Boolean(wsSummary?.capabilities?.includes('projects:manage'));
+  const canCreateRequest = Boolean(wsSummary?.capabilities?.includes('requests:create'));
+  const canApproveRequest = Boolean(wsSummary?.capabilities?.includes('requests:approve'));
+  const canSendMessage = Boolean(wsSummary?.capabilities?.includes('messages:send'));
+  const canExportWorkspace = Boolean(wsSummary?.capabilities?.includes('workspace:export'));
+  const canDeleteWorkspace = Boolean(wsSummary?.capabilities?.includes('workspace:delete'));
+  const canRedeemAgwCode = Boolean(wsSummary?.capabilities?.includes('agw_channel:redeem'));
 
   return (
-    <div className={`min-h-[calc(100vh-65px)] px-4 sm:px-8 py-8 transition-colors ${isDark ? 'text-[#f5f1ea]' : 'text-[#1a1917]'}`}>
+    <div className={`min-h-[calc(100vh-65px)] room-surface-depth px-4 sm:px-8 py-8 transition-colors ${isDark ? 'text-[#F5F1EA]' : 'text-[#10383A]'}`}>
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b pb-5 border-[#8a8479]/20">
-          <div>
-            <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#148b94]">
-              Client Communication Portal
-            </div>
-            <h1 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight mt-1">
+        <div className={`flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b pb-5 ${isDark ? 'border-[#2B4647]' : 'border-[#10383A]/15'}`}>
+          <div className="space-y-2">
+            <span className="neo-pill-badge">
+              Private Brand Workspaces · Optional AGW Channel
+            </span>
+            <h1 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight">
               Portal
             </h1>
           </div>
 
           {me?.authenticated && (
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('space')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                  activeTab === 'space'
+                    ? 'bg-[#148b94] text-white'
+                    : isDark
+                      ? 'bg-[#1f1d1a] text-[#a69f92] hover:text-white'
+                      : 'bg-[#ede7dc] text-[#5e584e] hover:text-[#1a1917]'
+                }`}
+              >
+                Workspace
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('messages')}
@@ -505,20 +611,21 @@ export const PortalView: React.FC = () => {
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span>Messages</span>
+                <span>AGW Channel</span>
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('space')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors ${
-                  activeTab === 'space'
+                onClick={() => setActiveTab('profile')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors inline-flex items-center space-x-1.5 ${
+                  activeTab === 'profile'
                     ? 'bg-[#148b94] text-white'
                     : isDark
                       ? 'bg-[#1f1d1a] text-[#a69f92] hover:text-white'
                       : 'bg-[#ede7dc] text-[#5e584e] hover:text-[#1a1917]'
                 }`}
               >
-                Account
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>Profile</span>
               </button>
               {isPlatformAdmin && (
                 <button
@@ -535,7 +642,7 @@ export const PortalView: React.FC = () => {
                   Manage
                 </button>
               )}
-              {me.platformCapabilities.includes('audit:read') && (
+              {platformCaps.includes('audit:read') && (
                 <button
                   type="button"
                   onClick={() => setActiveTab('audit')}
@@ -550,15 +657,39 @@ export const PortalView: React.FC = () => {
                   Audit
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.history.pushState(null, '', '/feedback');
+                  } catch {}
+                  setView('feedback');
+                }}
+                className="neo-pill-badge cursor-pointer hover:opacity-85 transition-opacity"
+              >
+                Reviews &amp; Approvals
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.history.pushState(null, '', '/invoices');
+                  } catch {}
+                  setView('invoices');
+                }}
+                className="neo-pill-badge cursor-pointer hover:opacity-85 transition-opacity"
+              >
+                Invoices
+              </button>
             </div>
           )}
         </div>
 
         {/* Status Banners */}
-        {error && (
-          <div className="flex items-center space-x-2 px-4 py-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-500 text-xs">
-            <AlertCircle className="w-4 h-4 flex-shrink-0" />
-            <span>{error}</span>
+        {(error || authError) && (
+          <div className="flex items-start space-x-2 px-4 py-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-500 text-xs">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <span>{error || authError}</span>
           </div>
         )}
         {notice && (
@@ -572,49 +703,50 @@ export const PortalView: React.FC = () => {
           <div className="text-xs text-[#8a8479] py-12 text-center font-mono">Loading portal permissions…</div>
         )}
 
-        {/* Signed-out View: Clear Client Sign-In & Direct Registration Path */}
+        {/* Signed-out View: Free Brand Workspace + Separate Code-Gated AGW Channel */}
         {!loading && !me?.authenticated && (
           <div className="max-w-xl mx-auto">
             <div className={`p-8 sm:p-10 rounded-2xl border space-y-6 ${cardClass}`}>
               <div className="space-y-2">
                 <div className="flex items-center space-x-2 text-[#148b94]">
-                  <MessageSquare className="w-4 h-4" />
-                  <span className="text-[11px] font-mono uppercase tracking-[0.18em]">Direct Client Channel</span>
+                  <Building2 className="w-4 h-4" />
+                  <span className="text-[11px] font-mono uppercase tracking-[0.18em]">Free Brand Workspaces</span>
                 </div>
                 <h2 className="font-serif text-3xl sm:text-4xl font-normal tracking-tight">
-                  Talk directly with Armen GlobalWorks
+                  Create your private brand workspace
                 </h2>
                 <p className="text-sm text-[#8a8479] leading-relaxed">
-                  Register your company in under a minute to open a private, dedicated message and video call channel with our team.
+                  Register your brand for free with room for up to 10 people. Your workspace is private and separate from Armen GlobalWorks — AGW client channels only open after redeeming an AGW-issued verification code.
                 </p>
               </div>
 
               <div className="space-y-2.5 text-xs text-[#8a8479] pt-1">
                 <div className="flex items-center space-x-3">
                   <span className="w-5 h-5 rounded-full bg-[#148b94]/10 text-[#148b94] font-mono text-[10px] flex items-center justify-center flex-shrink-0">1</span>
-                  <span>Sign in with your Google account</span>
+                  <span>Sign in with Google (name, email, and profile picture only)</span>
                 </div>
                 <div className="flex items-center space-x-3">
                   <span className="w-5 h-5 rounded-full bg-[#148b94]/10 text-[#148b94] font-mono text-[10px] flex items-center justify-center flex-shrink-0">2</span>
-                  <span>Register your company or brand</span>
+                  <span>Register your brand workspace for free (up to 10 people)</span>
                 </div>
                 <div className="flex items-center space-x-3">
                   <span className="w-5 h-5 rounded-full bg-[#148b94]/10 text-[#148b94] font-mono text-[10px] flex items-center justify-center flex-shrink-0">3</span>
-                  <span>Message us or jump into a live video room right away</span>
+                  <span>Optional: redeem a one-time AGW code if you work directly with Armen GlobalWorks</span>
                 </div>
               </div>
 
-              <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="pt-2 space-y-2.5">
                 <button
                   type="button"
+                  disabled={isSigningIn}
                   onClick={signInWithGoogleAuth}
-                  className="px-5 py-3 rounded-xl bg-[#148b94] text-white text-sm font-medium hover:bg-[#10777f] transition-colors"
+                  className="neo-btn-primary px-6 py-3 text-sm disabled:opacity-60"
                 >
-                  Continue with Google
+                  {isSigningIn ? 'Opening Google Sign-In…' : 'Continue with Google'}
                 </button>
-                <span className="text-[11px] text-[#8a8479]">
-                  Private to your company · AGW team members also sign in here
-                </span>
+                <p className="text-[11px] text-[#8a8479] leading-relaxed">
+                  Google Meet permissions are never requested at sign-in. If popups are blocked in your browser, allow popups for this site and click again.
+                </p>
               </div>
             </div>
           </div>
@@ -644,17 +776,17 @@ export const PortalView: React.FC = () => {
               </div>
             )}
 
-            {/* New client with zero companies -> Immediate Company Registration */}
-            {!isPlatformAdmin && (me.workspaces.length === 0 || showRegisterModal) ? (
+            {/* New user with zero workspaces -> Register private brand workspace (NOT auto-linked to AGW) */}
+            {!isPlatformAdmin && (workspacesList.length === 0 || showRegisterModal) ? (
               <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-6">
                 <form onSubmit={handleRegisterCompany} className={`p-6 sm:p-8 rounded-2xl border space-y-4 ${cardClass}`}>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-2 text-[#148b94]">
                         <Building2 className="w-4 h-4" />
-                        <span className="text-[11px] font-mono uppercase tracking-wider">Register Your Company</span>
+                        <span className="text-[11px] font-mono uppercase tracking-wider">Create Private Workspace</span>
                       </div>
-                      {showRegisterModal && me.workspaces.length > 0 && (
+                      {showRegisterModal && workspacesList.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setShowRegisterModal(false)}
@@ -664,9 +796,9 @@ export const PortalView: React.FC = () => {
                         </button>
                       )}
                     </div>
-                    <h2 className="font-serif text-3xl font-normal">Start talking with us</h2>
+                    <h2 className="font-serif text-3xl font-normal">Register your brand for free</h2>
                     <p className="text-xs text-[#8a8479]">
-                      Create a private, isolated channel for your company to message and call Armen GlobalWorks directly.
+                      Your workspace holds up to {MAX_WORKSPACE_MEMBERS} people and stays completely private. It is not connected to Armen GlobalWorks unless you redeem an AGW verification code.
                     </p>
                   </div>
 
@@ -692,7 +824,7 @@ export const PortalView: React.FC = () => {
                     className={`w-full px-3.5 py-2.5 rounded-xl border text-sm outline-none focus:border-[#148b94] ${inputClass}`}
                   />
                   <textarea
-                    placeholder="Say hello or tell us what you need help with (optional)"
+                    placeholder="Optional short description of your brand workspace"
                     value={summaryInput}
                     onChange={(e) => setSummaryInput(e.target.value)}
                     rows={3}
@@ -703,7 +835,7 @@ export const PortalView: React.FC = () => {
                     disabled={registering}
                     className="px-5 py-2.5 rounded-xl bg-[#148b94] text-white text-sm font-medium hover:bg-[#10777f] transition-colors disabled:opacity-50"
                   >
-                    {registering ? 'Creating your space…' : 'Register & open chat'}
+                    {registering ? 'Creating workspace…' : 'Create private workspace'}
                   </button>
                 </form>
 
@@ -713,7 +845,7 @@ export const PortalView: React.FC = () => {
                     <span className="text-[11px] font-mono uppercase tracking-wider">Joining a Team?</span>
                   </div>
                   <p className="text-xs text-[#8a8479] leading-relaxed">
-                    If your company or AGW sent you an invitation token, paste it below to join your existing space.
+                    If a workspace admin sent you a team invitation token, paste it below to join.
                   </p>
                   <input
                     required
@@ -727,6 +859,17 @@ export const PortalView: React.FC = () => {
                   </button>
                 </form>
               </div>
+            ) : !isPlatformAdmin && activeWsItem && !activeWsItem.workspace.agwVerified ? (
+              <AgwVerificationCard
+                workspaceId={activeWsItem.workspace.id}
+                workspaceName={activeWsItem.brand.name}
+                agwVerified={Boolean(activeWsItem.workspace.agwVerified)}
+                agwChannelActive={Boolean(activeWsItem.workspace.agwChannelActive)}
+                canRedeem={Boolean(activeWsItem.capabilities?.includes('agw_channel:redeem'))}
+                availability={availability}
+                isDark={isDark}
+                onVerified={loadMe}
+              />
             ) : me.user ? (
               <PortalInbox
                 currentUser={me.user}
@@ -738,6 +881,11 @@ export const PortalView: React.FC = () => {
               />
             ) : null}
           </div>
+        )}
+
+        {/* Optional Unlisted Public Profile Tab */}
+        {!loading && me?.authenticated && activeTab === 'profile' && (
+          <PublicProfilePanel isDark={isDark} />
         )}
 
         {/* Authenticated First-Run Bootstrap + Invite Acceptance (Account / Space Details Tab) */}
@@ -839,33 +987,73 @@ export const PortalView: React.FC = () => {
                       </div>
                     )}
 
-                    {/* North-Star Overview Bar */}
+                    {/* Workspace Overview Bar (with 10-person seat indicator & verified badge) */}
                     <div className={`p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${cardClass}`}>
                       <div className="space-y-1">
-                        <div className="text-[10px] font-mono uppercase tracking-widest text-[#8a8479]">
-                          {wsSummary.organization.name} · Private Space
+                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-[#8a8479]">
+                          <span>{wsSummary.organization.name} · Private Workspace</span>
+                          <span>·</span>
+                          <span>
+                            {wsSummary.memberCount + wsSummary.pendingInviteCount} / {wsSummary.memberLimit} seats
+                          </span>
+                          {wsSummary.workspace.agwVerified && wsSummary.workspace.agwChannelActive && (
+                            <span className="neo-pill-badge normal-case font-sans">
+                              <BadgeCheck className="w-3.5 h-3.5 text-[#1A7A7E]" />
+                              Verified Client
+                            </span>
+                          )}
                         </div>
                         <h2 className="font-serif text-2xl font-normal">{wsSummary.brand.name}</h2>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => startMeeting(`${wsSummary.brand.name} Session`)}
-                        className="px-3.5 py-2 rounded-xl border border-[#148b94]/40 text-[#148b94] hover:bg-[#148b94]/10 text-xs font-medium flex items-center space-x-1.5"
-                      >
-                        <Video className="w-3.5 h-3.5" />
-                        <span>Start scoped video room</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canExportWorkspace && (
+                          <button
+                            type="button"
+                            onClick={handleExportWorkspace}
+                            className="px-3 py-2 rounded-xl border border-[#8a8479]/30 hover:border-[#148b94] text-xs font-medium flex items-center space-x-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Export JSON</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => startMeeting(`${wsSummary.brand.name} Session`)}
+                          className="px-3.5 py-2 rounded-xl border border-[#148b94]/40 text-[#148b94] hover:bg-[#148b94]/10 text-xs font-medium flex items-center space-x-1.5"
+                        >
+                          <Video className="w-3.5 h-3.5" />
+                          <span>Start scoped video room</span>
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Optional AGW Verification Code Card */}
+                    {wsSummary.workspace.kind === 'client_brand' && (
+                      <AgwVerificationCard
+                        workspaceId={wsSummary.workspace.id}
+                        workspaceName={wsSummary.brand.name}
+                        agwVerified={Boolean(wsSummary.workspace.agwVerified)}
+                        agwChannelActive={Boolean(wsSummary.workspace.agwChannelActive)}
+                        canRedeem={canRedeemAgwCode}
+                        availability={availability}
+                        isDark={isDark}
+                        onVerified={async () => {
+                          await loadMe();
+                          await loadWorkspaceSummary(wsSummary.workspace.id);
+                        }}
+                      />
+                    )}
 
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                       {/* What AGW needs from me — Requests & Versioned Approvals */}
                       <div className={`lg:col-span-2 p-5 rounded-2xl border space-y-4 ${cardClass}`}>
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center space-x-2">
                             <FileCheck2 className="w-4 h-4 text-[#148b94]" />
                             <h3 className="text-sm font-medium">Requests &amp; Approvals</h3>
+                            <span className="text-[11px] text-[#8a8479]">· Planned workflow preview</span>
                           </div>
-                          <span className="text-[10px] font-mono uppercase text-[#8a8479]">
+                          <span className="text-[10px] font-mono uppercase tabular-nums text-[#8a8479]">
                             {wsSummary.requests.length} total
                           </span>
                         </div>
@@ -1025,6 +1213,33 @@ export const PortalView: React.FC = () => {
                         </div>
                       </div>
                     </div>
+
+                    {canDeleteWorkspace && (
+                      <form onSubmit={handleRequestDeletion} className={`p-5 rounded-2xl border border-red-500/25 space-y-3 ${cardClass}`}>
+                        <div className="flex items-center gap-2 text-red-500 text-xs font-medium">
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Disable &amp; Request Workspace Deletion</span>
+                        </div>
+                        <p className="text-[11px] text-[#8a8479] leading-relaxed">
+                          Type <strong>{wsSummary.brand.name}</strong> to disable access immediately and queue deletion review. Redacted security audit records are retained per policy.
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            required
+                            placeholder={`Type "${wsSummary.brand.name}" to confirm`}
+                            value={deleteConfirmName}
+                            onChange={(e) => setDeleteConfirmName(e.target.value)}
+                            className={`flex-1 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                          />
+                          <button
+                            type="submit"
+                            className="px-3.5 py-1.5 rounded-lg border border-red-500/40 text-red-500 hover:bg-red-500/10 text-xs font-medium"
+                          >
+                            Request deletion
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 )}
               </div>
@@ -1090,6 +1305,19 @@ export const PortalView: React.FC = () => {
                           className="text-[10px] px-2 py-1 rounded-lg border border-amber-500/40 text-amber-500"
                         >
                           Emergency read
+                        </button>
+                      )}
+                      {me.platformCapabilities.includes('agw_codes:revoke') && w.agwVerified && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await portalApi.revokeAgwClientAccess(w.id);
+                            flash(`Revoked AGW verified status for ${w.name}.`);
+                            await loadAdminData();
+                          }}
+                          className="text-[10px] px-2 py-1 rounded-lg border border-red-500/40 text-red-500 hover:bg-red-500/10"
+                        >
+                          Revoke AGW
                         </button>
                       )}
                       {me.platformCapabilities.includes('brand:manage') && w.status === 'active' && (
@@ -1173,10 +1401,15 @@ export const PortalView: React.FC = () => {
                       </>
                     ) : inviteActorType === 'client' ? (
                       <>
-                        <option value="client_admin">Client Admin</option>
-                        <option value="client_approver">Approver</option>
-                        <option value="client_collaborator">Collaborator</option>
-                        <option value="client_readonly">Read-only</option>
+                        <option value="owner">Owner</option>
+                        <option value="admin">Admin</option>
+                        <option value="editor">Editor</option>
+                        <option value="member">Member</option>
+                        <option value="viewer">Viewer (Read-only)</option>
+                        <option value="client_admin">Client Admin (legacy alias)</option>
+                        <option value="client_approver">Approver (legacy alias)</option>
+                        <option value="client_collaborator">Collaborator (legacy alias)</option>
+                        <option value="client_readonly">Read-only (legacy alias)</option>
                       </>
                     ) : (
                       <>
@@ -1226,8 +1459,97 @@ export const PortalView: React.FC = () => {
               )}
             </div>
 
+            {/* AGW Client Verification Code Issuer & Lifecycle (Staff Only) */}
+            {platformCaps.includes('agw_codes:issue') && (
+              <div className={`lg:col-span-2 p-5 rounded-2xl border space-y-4 ${cardClass}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center space-x-2">
+                    <BadgeCheck className="w-4 h-4 text-[#148b94]" />
+                    <h2 className="text-sm font-medium">AGW Client Verification Codes</h2>
+                  </div>
+                  {me.user?.isStaff && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-[#8a8479]">Your availability:</span>
+                      <select
+                        value={me.user.availability || 'queued'}
+                        onChange={async (e) => {
+                          await portalApi.updateMyAvailability(e.target.value as StaffAvailabilityStatus);
+                          await loadMe();
+                        }}
+                        className={`px-2 py-1 rounded-lg border text-xs ${inputClass}`}
+                      >
+                        <option value="active">Active</option>
+                        <option value="away">Away</option>
+                        <option value="queued">Offline (queued)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-[#8a8479]">
+                  Codes are stored strictly as SHA-256 hashes, single-use, short-lived, and distinct from Room meeting codes.
+                </p>
+
+                <form onSubmit={handleIssueAgwCode} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <input
+                    required
+                    placeholder="Client engagement label *"
+                    value={agwCodeLabel}
+                    onChange={(e) => setAgwCodeLabel(e.target.value)}
+                    className={`sm:col-span-2 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                  />
+                  <input
+                    placeholder="Intended brand name (optional)"
+                    value={agwCodeBrandHint}
+                    onChange={(e) => setAgwCodeBrandHint(e.target.value)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs outline-none ${inputClass}`}
+                  />
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-[#148b94] text-white text-xs font-medium hover:bg-[#10777f]"
+                  >
+                    Issue code
+                  </button>
+                </form>
+
+                {issuedAgwCode && (
+                  <div className="p-3 rounded-xl border border-[#148b94]/40 bg-[#148b94]/10 text-xs font-mono break-all">
+                    One-time AGW code (shown once — never stored in plaintext): {issuedAgwCode}
+                  </div>
+                )}
+
+                {(adminOverview?.verificationCodes || []).length > 0 && (
+                  <div className="divide-y divide-[#8a8479]/15 text-xs">
+                    {(adminOverview?.verificationCodes || []).map((c) => (
+                      <div key={c.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-medium">{c.label}</span>{' '}
+                          <span className="font-mono text-[10px] text-[#8a8479]">
+                            · ends in {c.codeHint} · {c.status}
+                            {c.targetBrandHint ? ` · brand: ${c.targetBrandHint}` : ''}
+                          </span>
+                        </div>
+                        {c.status === 'active' && platformCaps.includes('agw_codes:revoke') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await portalApi.revokeAgwCode(c.id);
+                              await loadAdminData();
+                            }}
+                            className="text-[11px] text-red-500 hover:underline"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Scoped Announcements Composer */}
-            {me.platformCapabilities.includes('announcements:manage') && (
+            {platformCaps.includes('announcements:manage') && (
               <div className={`lg:col-span-2 p-5 rounded-2xl border space-y-4 ${cardClass}`}>
                 <div className="flex items-center space-x-2">
                   <Megaphone className="w-4 h-4 text-[#148b94]" />

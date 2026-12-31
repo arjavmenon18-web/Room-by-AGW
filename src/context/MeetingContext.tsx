@@ -18,6 +18,7 @@ import {
   RoomPermissions,
   AtmosphereMode,
 } from '../types';
+import { getAuthHeaders } from '../utils/authHeaders';
 import {
   INITIAL_USER,
   DEFAULT_PROJECT_CONTEXT,
@@ -56,6 +57,9 @@ interface MeetingContextType {
   firebaseUser: FirebaseUser | null;
   signInWithGoogleAuth: () => Promise<void>;
   signOutFirebaseAuth: () => Promise<void>;
+  isSigningIn: boolean;
+  authError: string | null;
+  clearAuthError: () => void;
   syncStatus: 'synced' | 'syncing' | 'offline';
 
   // WebRTC Signaling & Connection State
@@ -246,7 +250,11 @@ export const MeetingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Firebase Live Sync & Auth State
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isFirebaseConnected, setIsFirebaseConnected] = useState<boolean>(true);
+  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline'>('synced');
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
   // WebRTC Signaling state
   const [signalingStatus, setSignalingStatus] = useState<ConnectionStatus>('disconnected');
@@ -274,6 +282,8 @@ export const MeetingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const signInWithGoogleAuth = useCallback(async () => {
+    setAuthError(null);
+    setIsSigningIn(true);
     try {
       setSyncStatus('syncing');
       const res = await fbSignInWithGoogle();
@@ -287,9 +297,31 @@ export const MeetingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }));
       }
       setSyncStatus('synced');
-    } catch (err) {
-      console.warn('Firebase Google Sign-In notice:', err);
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      let message = 'Sign-in could not be completed. Please try again.';
+      if (code === 'auth/popup-blocked') {
+        message =
+          'Your browser blocked the Google sign-in popup. Please allow popups for this site and click Sign in again.';
+      } else if (code === 'auth/unauthorized-domain') {
+        message = `This domain (${window.location.hostname}) is not authorized for Google Sign-In yet. Add it in Firebase Authentication > Settings > Authorized domains.`;
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        message = 'Sign-in window was closed before completing. Click Sign in whenever you are ready.';
+      } else if (code === 'auth/operation-not-allowed') {
+        message = 'Google Sign-In is currently disabled in the authentication provider settings.';
+      } else if (code === 'auth/network-request-failed') {
+        message = 'Network error while reaching Google Sign-In. Check your connection and try again.';
+      } else if (code === 'auth/internal-error') {
+        message =
+          'Google Sign-In encountered an internal error. If you are viewing ROOM inside an embedded frame, open room.armenworks.com directly in a new tab.';
+      } else if (err?.message) {
+        message = `Sign-in failed: ${err.message}`;
+      }
+      console.warn('Google Sign-In error:', code || err);
+      setAuthError(message);
       setSyncStatus('synced');
+    } finally {
+      setIsSigningIn(false);
     }
   }, []);
 
@@ -1001,7 +1033,7 @@ export const MeetingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       try {
         await fetch('/api/rooms', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
             id: roomId,
             name: newRoom.title,
@@ -1082,7 +1114,7 @@ export const MeetingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           try {
             await fetch('/api/rooms', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: await getAuthHeaders(),
               body: JSON.stringify({
                 id: firestoreRoom.id,
                 name: firestoreRoom.title,
@@ -1555,6 +1587,9 @@ export const MeetingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         firebaseUser,
         signInWithGoogleAuth,
         signOutFirebaseAuth,
+        isSigningIn,
+        authError,
+        clearAuthError,
         syncStatus,
         signalingStatus,
         shareableRoomUrl,

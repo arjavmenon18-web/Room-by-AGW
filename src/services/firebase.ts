@@ -9,6 +9,7 @@ import {
   deleteDoc, 
   onSnapshot, 
   query, 
+  where,
   orderBy, 
   limit, 
   serverTimestamp,
@@ -81,6 +82,67 @@ export async function signOutFirebase(): Promise<void> {
 }
 
 // ----------------------------------------------------
+// STRUCTURED FIRESTORE ERROR HANDLING & CONNECTIVITY
+// ----------------------------------------------------
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+    },
+  };
+  console.warn('[Firestore]', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+export async function testConnection(): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  try {
+    await getDoc(doc(db, 'test', 'connection'));
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'test/connection');
+    return false;
+  }
+}
+
+function isVerifiedCurrentUser(): boolean {
+  const user = auth.currentUser;
+  return Boolean(user && !user.isAnonymous && user.emailVerified);
+}
+
+// ----------------------------------------------------
 // FIRESTORE ROOM OPERATIONS
 // ----------------------------------------------------
 
@@ -88,12 +150,13 @@ export async function signOutFirebase(): Promise<void> {
  * Persist new or updated room in Firestore
  */
 export async function saveRoomToFirestore(room: Room): Promise<void> {
+  if (!auth.currentUser) return;
   try {
     const roomRef = doc(db, 'rooms', room.id);
     const payload = {
       id: room.id,
       title: room.title || 'Studio Conference',
-      hostId: room.hostId || '',
+      hostId: room.hostId || auth.currentUser.uid,
       hostName: room.hostName || 'Host',
       permissions: room.permissions || {
         waitingRoomEnabled: true,
@@ -364,14 +427,19 @@ export function subscribeToParticipants(
 // ----------------------------------------------------
 
 export async function saveConversationToFirestore(conv: Conversation): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return;
   try {
     const ref = doc(db, 'conversations', conv.id);
+    const ownerId = (conv as Conversation & { ownerId?: string }).ownerId || uid;
+    const memberIds = Array.from(new Set([ownerId, ...(conv.memberIds || [])])).slice(0, 25);
     await setDoc(ref, {
       id: conv.id,
       title: conv.title,
       type: conv.type,
+      ownerId,
       members: conv.members || [],
-      memberIds: conv.memberIds || [],
+      memberIds,
       projectId: conv.projectId || null,
       projectTitle: conv.projectTitle || null,
       lastMessage: conv.lastMessage || null,
@@ -383,15 +451,23 @@ export async function saveConversationToFirestore(conv: Conversation): Promise<v
       updatedAt: conv.updatedAt || new Date().toISOString()
     }, { merge: true });
   } catch (err) {
-    console.warn('Firestore: Error saving conversation:', err);
+    handleFirestoreError(err, OperationType.WRITE, `conversations/${conv.id}`);
   }
 }
 
 export function subscribeToConversations(
-  callback: (conversations: Conversation[]) => void
+  callback: (conversations: Conversation[]) => void,
+  uidOverride?: string
 ): Unsubscribe {
+  const uid = uidOverride || auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return () => {};
   const colRef = collection(db, 'conversations');
-  const q = query(colRef, orderBy('updatedAt', 'desc'), limit(50));
+  const q = query(
+    colRef,
+    where('memberIds', 'array-contains', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(50)
+  );
   return onSnapshot(q, (snapshot) => {
     const list: Conversation[] = [];
     snapshot.forEach((docSnap) => {
@@ -503,23 +579,27 @@ export function subscribeToDirectChatMessages(
 // ----------------------------------------------------
 
 export async function saveKeepItemToFirestore(item: KeepItem): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return;
   try {
     const ref = doc(db, 'keepItems', item.id);
     await setDoc(ref, {
       ...item,
+      createdById: item.createdById || uid,
       updatedAt: new Date().toISOString()
     }, { merge: true });
   } catch (err) {
-    console.warn('Firestore: Error saving keep item:', err);
+    handleFirestoreError(err, OperationType.WRITE, `keepItems/${item.id}`);
   }
 }
 
 export async function deleteKeepItemFromFirestore(itemId: string): Promise<void> {
+  if (!isVerifiedCurrentUser()) return;
   try {
     const ref = doc(db, 'keepItems', itemId);
     await deleteDoc(ref);
   } catch (err) {
-    console.warn('Firestore: Error deleting keep item:', err);
+    handleFirestoreError(err, OperationType.DELETE, `keepItems/${itemId}`);
   }
 }
 
@@ -527,6 +607,7 @@ export async function updateKeepItemStatus(
   itemId: string, 
   status: 'confirmed' | 'dismissed'
 ): Promise<void> {
+  if (!isVerifiedCurrentUser()) return;
   try {
     const ref = doc(db, 'keepItems', itemId);
     await updateDoc(ref, {
@@ -535,15 +616,23 @@ export async function updateKeepItemStatus(
       updatedAt: new Date().toISOString()
     });
   } catch (err) {
-    console.warn('Firestore: Error updating keep item status:', err);
+    handleFirestoreError(err, OperationType.UPDATE, `keepItems/${itemId}`);
   }
 }
 
 export function subscribeToKeepItems(
-  callback: (items: KeepItem[]) => void
+  callback: (items: KeepItem[]) => void,
+  uidOverride?: string
 ): Unsubscribe {
+  const uid = uidOverride || auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return () => {};
   const colRef = collection(db, 'keepItems');
-  const q = query(colRef, orderBy('createdAt', 'desc'), limit(100));
+  const q = query(
+    colRef,
+    where('createdById', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(100)
+  );
   return onSnapshot(q, (snapshot) => {
     const list: KeepItem[] = [];
     snapshot.forEach((docSnap) => {
@@ -555,7 +644,7 @@ export function subscribeToKeepItems(
     });
     callback(list);
   }, (err) => {
-    console.warn('Firestore: KeepItems subscription error:', err.message);
+    handleFirestoreError(err, OperationType.LIST, 'keepItems');
   });
 }
 
@@ -564,21 +653,32 @@ export function subscribeToKeepItems(
 // ----------------------------------------------------
 
 export async function saveMeetingRecordToFirestore(record: MeetingRecord): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return;
   try {
     const ref = doc(db, 'meetingRecords', record.id);
     await setDoc(ref, {
-      ...record
+      ...record,
+      hostId: record.hostId || uid,
     }, { merge: true });
   } catch (err) {
-    console.warn('Firestore: Error saving meeting record:', err);
+    handleFirestoreError(err, OperationType.WRITE, `meetingRecords/${record.id}`);
   }
 }
 
 export function subscribeToMeetingRecords(
-  callback: (records: MeetingRecord[]) => void
+  callback: (records: MeetingRecord[]) => void,
+  uidOverride?: string
 ): Unsubscribe {
+  const uid = uidOverride || auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return () => {};
   const colRef = collection(db, 'meetingRecords');
-  const q = query(colRef, orderBy('startedAt', 'desc'), limit(50));
+  const q = query(
+    colRef,
+    where('hostId', '==', uid),
+    orderBy('startedAt', 'desc'),
+    limit(50)
+  );
   return onSnapshot(q, (snapshot) => {
     const list: MeetingRecord[] = [];
     snapshot.forEach((docSnap) => {
@@ -590,7 +690,7 @@ export function subscribeToMeetingRecords(
     });
     callback(list);
   }, (err) => {
-    console.warn('Firestore: Meeting records subscription error:', err.message);
+    handleFirestoreError(err, OperationType.LIST, 'meetingRecords');
   });
 }
 
@@ -599,22 +699,34 @@ export function subscribeToMeetingRecords(
 // ----------------------------------------------------
 
 export async function saveProjectToFirestore(proj: ProjectContainer): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return;
   try {
     const ref = doc(db, 'projects', proj.id);
+    const ownerId = (proj as ProjectContainer & { ownerId?: string }).ownerId || uid;
+    const memberIds = Array.from(
+      new Set([ownerId, ...(proj.members?.map((m) => m.id).filter(Boolean) || [])])
+    ).slice(0, 25);
     await setDoc(ref, {
       ...proj,
+      ownerId,
+      memberIds,
       updatedAt: new Date().toISOString()
     }, { merge: true });
   } catch (err) {
-    console.warn('Firestore: Error saving project:', err);
+    handleFirestoreError(err, OperationType.WRITE, `projects/${proj.id}`);
   }
 }
 
 export function subscribeToProjects(
-  callback: (projects: ProjectContainer[]) => void
+  callback: (projects: ProjectContainer[]) => void,
+  uidOverride?: string
 ): Unsubscribe {
+  const uid = uidOverride || auth.currentUser?.uid;
+  if (!uid || !isVerifiedCurrentUser()) return () => {};
   const colRef = collection(db, 'projects');
-  return onSnapshot(colRef, (snapshot) => {
+  const q = query(colRef, where('memberIds', 'array-contains', uid), limit(50));
+  return onSnapshot(q, (snapshot) => {
     const list: ProjectContainer[] = [];
     snapshot.forEach((docSnap) => {
       const d = docSnap.data() as ProjectContainer;
@@ -625,6 +737,6 @@ export function subscribeToProjects(
     });
     callback(list);
   }, (err) => {
-    console.warn('Firestore: Projects subscription error:', err.message);
+    handleFirestoreError(err, OperationType.LIST, 'projects');
   });
 }

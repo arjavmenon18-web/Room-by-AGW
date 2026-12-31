@@ -19,6 +19,7 @@ import {
   INITIAL_PROJECTS,
 } from '../data/mockData';
 import { useMeeting } from './MeetingContext';
+import { getAuthHeaders } from '../utils/authHeaders';
 import {
   saveConversationToFirestore,
   subscribeToConversations,
@@ -552,7 +553,7 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
       try {
         const res = await fetch('/api/ai/classify-keep', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({ text: content, context: sourceTitle })
         });
         if (res.ok) {
@@ -592,7 +593,7 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
     try {
       const res = await fetch('/api/ai/extract-keep', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify(meetingInfo)
       });
 
@@ -735,7 +736,7 @@ export const ChatAndKeepProvider: React.FC<{ children: React.ReactNode }> = ({ c
       try {
         const response = await fetch('/api/ai/unified-search', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
             query,
             keepItems: keepItems.slice(0, 15),

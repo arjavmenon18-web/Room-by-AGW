@@ -19,6 +19,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
+  AgwAvailabilityInfo,
+  AgwVerificationCode,
   AnnouncementAudienceType,
   AnnouncementReply,
   ApprovalRecord,
@@ -43,11 +45,16 @@ import type {
   PortalProject,
   PortalUser,
   PortalWorkspace,
+  PublicProfile,
+  PublicProfileView,
+  StaffAvailabilityStatus,
   WorkRequest,
   WorkRequestStatus,
   WorkspaceCapability,
   WorkspaceRole,
 } from '../src/types/portal';
+import { MAX_WORKSPACE_MEMBERS } from '../src/types/portal';
+import { getServerFeatureFlags, isServerFeatureEnabled } from './featureFlags';
 import type { VerifiedActor } from './auth';
 
 export class PortalError extends Error {
@@ -71,6 +78,10 @@ const PLATFORM_ROLE_CAPABILITIES: Record<PlatformRole, PlatformCapability[]> = {
     'onboarding:review',
     'announcements:all_brands',
     'announcements:manage',
+    'agw_codes:issue',
+    'agw_codes:revoke',
+    'agw_codes:list',
+    'client_channel:respond',
     'audit:read',
     'emergency_access:request',
     'legacy:quarantine_manage',
@@ -82,8 +93,19 @@ const PLATFORM_ROLE_CAPABILITIES: Record<PlatformRole, PlatformCapability[]> = {
     'brand:manage',
     'onboarding:review',
     'announcements:manage',
+    'agw_codes:issue',
+    'agw_codes:revoke',
+    'agw_codes:list',
+    'client_channel:respond',
     'audit:read',
     'legacy:quarantine_manage',
+  ],
+  // Scoped AGW staff role (e.g., Ray Johns: Editor at Armen VisualWorks · Acting Manager at Armen GlobalWorks)
+  acting_manager: [
+    'agw_codes:issue',
+    'agw_codes:list',
+    'client_channel:respond',
+    'announcements:manage',
   ],
   announcements_manager: [
     'announcements:manage',
@@ -140,18 +162,95 @@ const WORKSPACE_ROLE_CAPABILITIES: Record<WorkspaceRole, WorkspaceCapability[]> 
     'keep:read_shared',
     'keep:read_internal',
   ],
+  // General brand workspace roles (server-enforced deny-by-default)
+  owner: [
+    'workspace:read',
+    'workspace:settings',
+    'workspace:export',
+    'workspace:delete',
+    'members:manage',
+    'projects:manage',
+    'messages:read',
+    'messages:send',
+    'files:upload',
+    'files:download',
+    'requests:create',
+    'requests:respond',
+    'requests:approve',
+    'agw_channel:redeem',
+    'keep:read_shared',
+    'keep:write_shared',
+    'meetings:create',
+    'meetings:manage',
+    'exports:run',
+    'audit:read',
+  ],
+  admin: [
+    'workspace:read',
+    'workspace:settings',
+    'workspace:export',
+    'members:manage',
+    'projects:manage',
+    'messages:read',
+    'messages:send',
+    'files:upload',
+    'files:download',
+    'requests:create',
+    'requests:respond',
+    'requests:approve',
+    'agw_channel:redeem',
+    'keep:read_shared',
+    'keep:write_shared',
+    'meetings:create',
+    'exports:run',
+  ],
+  editor: [
+    'workspace:read',
+    'projects:manage',
+    'messages:read',
+    'messages:send',
+    'files:upload',
+    'files:download',
+    'requests:create',
+    'requests:respond',
+    'keep:read_shared',
+    'keep:write_shared',
+    'meetings:create',
+  ],
+  member: [
+    'workspace:read',
+    'messages:read',
+    'messages:send',
+    'files:upload',
+    'files:download',
+    'requests:respond',
+    'keep:read_shared',
+    'keep:write_shared',
+  ],
+  viewer: [
+    'workspace:read',
+    'messages:read',
+    'files:download',
+    'keep:read_shared',
+  ],
+  // Backward-compatible client role aliases
   client_admin: [
     'workspace:read',
+    'workspace:settings',
+    'workspace:export',
     'members:manage',
+    'projects:manage',
     'messages:read',
     'messages:send',
     'files:upload',
     'files:download',
     'requests:respond',
     'requests:approve',
+    'agw_channel:redeem',
     'keep:read_shared',
     'keep:write_shared',
     'meetings:create',
+    'exports:run',
   ],
   client_collaborator: [
     'workspace:read',
@@ -179,6 +278,18 @@ const WORKSPACE_ROLE_CAPABILITIES: Record<WorkspaceRole, WorkspaceCapability[]> 
     'keep:read_shared',
   ],
 };
+
+const VALID_CLIENT_ROLES = new Set<string>([
+  'owner',
+  'admin',
+  'editor',
+  'member',
+  'viewer',
+  'client_admin',
+  'client_collaborator',
+  'client_approver',
+  'client_readonly',
+]);
 
 const EMERGENCY_CAPABILITIES: WorkspaceCapability[] = [
   'workspace:read',
@@ -216,6 +327,8 @@ interface PortalStoreState {
   auditEvents: AuditEvent[];
   notifications: PortalNotification[];
   legacyQuarantine: LegacyQuarantineRecord[];
+  agwVerificationCodes: AgwVerificationCode[];
+  publicProfiles: PublicProfile[];
 }
 
 function emptyState(): PortalStoreState {
@@ -236,6 +349,8 @@ function emptyState(): PortalStoreState {
     auditEvents: [],
     notifications: [],
     legacyQuarantine: [],
+    agwVerificationCodes: [],
+    publicProfiles: [],
   };
 }
 
@@ -405,30 +520,67 @@ export class PortalStore {
     }
     user.platformRole = 'platform_owner';
     user.isStaff = true;
+    user.staffTitle = user.staffTitle || 'Owner';
+    user.staffSecondaryTitle = user.staffSecondaryTitle || 'Armen GlobalWorks';
+    user.availability = user.availability || 'queued';
     user.updatedAt = new Date().toISOString();
 
-    // Explicitly assign owner to any self-registered client inquiry spaces created before owner bootstrap
-    for (const ws of this.state.workspaces) {
-      const hasStaff = this.state.memberships.some(
-        (m) => m.workspaceId === ws.id && m.actorType === 'agw_staff' && m.status === 'active'
-      );
-      if (!hasStaff) {
-        this.state.memberships.push({
-          id: makeId('mem'),
-          userId: user.id,
-          userEmail: user.email,
-          userDisplayName: user.displayName,
-          scopeType: 'workspace',
-          scopeId: ws.id,
-          workspaceId: ws.id,
-          organizationId: ws.organizationId,
-          actorType: 'agw_staff',
-          role: 'account_lead',
-          status: 'active',
-          grantedBy: user.id,
-          createdAt: user.updatedAt,
-        });
-      }
+    // Ensure AGW master workspace exists with explicit owner membership
+    // IMPORTANT: General founder workspaces are NOT silently connected to AGW.
+    const existingMaster = this.state.workspaces.find((w) => w.kind === 'agw_master');
+    if (!existingMaster) {
+      const now = user.updatedAt;
+      const orgId = makeId('org');
+      const brandId = makeId('brd');
+      const wsId = makeId('ws');
+      this.state.organizations.push({
+        id: orgId,
+        name: 'Armen GlobalWorks',
+        slug: 'armen-globalworks',
+        primaryContactEmail: user.email,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.state.workspaces.push({
+        id: wsId,
+        kind: 'agw_master',
+        organizationId: orgId,
+        brandId,
+        name: 'Armen GlobalWorks',
+        status: 'active',
+        clientInternalDiscussionEnabled: true,
+        memberLimit: MAX_WORKSPACE_MEMBERS,
+        agwVerified: true,
+        agwChannelActive: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.state.brands.push({
+        id: brandId,
+        organizationId: orgId,
+        workspaceId: wsId,
+        name: 'Armen GlobalWorks',
+        slug: 'armen-globalworks',
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.state.memberships.push({
+        id: makeId('mem'),
+        userId: user.id,
+        userEmail: user.email,
+        userDisplayName: user.displayName,
+        scopeType: 'workspace',
+        scopeId: wsId,
+        workspaceId: wsId,
+        organizationId: orgId,
+        actorType: 'agw_staff',
+        role: 'owner',
+        status: 'active',
+        grantedBy: user.id,
+        createdAt: now,
+      });
     }
 
     this.recordAudit({
@@ -439,7 +591,7 @@ export class PortalStore {
       targetType: 'user',
       targetId: user.id,
       outcome: 'allow',
-      summary: 'Initial AGW platform owner role claimed.',
+      summary: 'Initial AGW platform owner role claimed (no silent access granted to general brand workspaces).',
     });
     this.persist();
     return user;
@@ -565,7 +717,44 @@ export class PortalStore {
     return { user, access };
   }
 
+  private countWorkspaceSeats(workspaceId: string): {
+    activeMembers: number;
+    pendingInvites: number;
+    total: number;
+    limit: number;
+  } {
+    const ws = this.state.workspaces.find((w) => w.id === workspaceId);
+    const limit = ws?.memberLimit || MAX_WORKSPACE_MEMBERS;
+    const now = Date.now();
+    const activeMembers = this.state.memberships.filter(
+      (m) => m.workspaceId === workspaceId && m.actorType === 'client' && m.status === 'active'
+    ).length;
+    const pendingInvites = this.state.invitations.filter(
+      (i) =>
+        i.scopeType === 'workspace' &&
+        i.scopeId === workspaceId &&
+        i.actorType === 'client' &&
+        i.status === 'pending' &&
+        new Date(i.expiresAt).getTime() > now
+    ).length;
+    return { activeMembers, pendingInvites, total: activeMembers + pendingInvites, limit };
+  }
+
+  private getPublicFeatureFlags() {
+    const flags = getServerFeatureFlags();
+    const compact: Record<string, { enabled: boolean; stage: 'live' | 'beta' | 'planned'; label: string }> = {};
+    for (const key of Object.keys(flags) as Array<keyof typeof flags>) {
+      compact[key] = {
+        enabled: flags[key].enabled,
+        stage: flags[key].stage,
+        label: flags[key].label,
+      };
+    }
+    return compact;
+  }
+
   getMe(actor: VerifiedActor | undefined): PortalMeResponse {
+    const featureFlags = this.getPublicFeatureFlags();
     if (!actor) {
       return {
         authenticated: false,
@@ -575,6 +764,7 @@ export class PortalStore {
         platformCapabilities: [],
         workspaces: [],
         unreadNotifications: 0,
+        featureFlags,
       };
     }
     const user = this.upsertUserFromActor(actor);
@@ -582,6 +772,7 @@ export class PortalStore {
       .map((w) => {
         const access = this.resolveWorkspaceAccess(user, w.id);
         if (!access) return null;
+        const seats = this.countWorkspaceSeats(w.id);
         return {
           workspace: access.workspace,
           brand: access.brand,
@@ -590,6 +781,9 @@ export class PortalStore {
           actorType: access.actorType,
           capabilities: access.capabilities,
           isEmergencyAccess: access.isEmergencyAccess,
+          memberCount: seats.activeMembers,
+          pendingInviteCount: seats.pendingInvites,
+          memberLimit: seats.limit,
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -606,6 +800,7 @@ export class PortalStore {
       platformCapabilities: this.getPlatformCapabilities(user),
       workspaces,
       unreadNotifications,
+      featureFlags,
     };
   }
 
@@ -676,6 +871,9 @@ export class PortalStore {
       name,
       status: 'active',
       clientInternalDiscussionEnabled: false,
+      memberLimit: MAX_WORKSPACE_MEMBERS,
+      agwVerified: false,
+      agwChannelActive: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -893,6 +1091,9 @@ export class PortalStore {
       name: reqRecord.brandName,
       status: 'active',
       clientInternalDiscussionEnabled: false,
+      memberLimit: MAX_WORKSPACE_MEMBERS,
+      agwVerified: false,
+      agwChannelActive: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -1047,12 +1248,20 @@ export class PortalStore {
       if (input.actorType === 'client' && !canManageMembers && !canAssignStaff) {
         throw new PortalError(403, 'FORBIDDEN', 'You do not have permission to invite members to this space.');
       }
-      // Client admins can only invite client roles, never AGW staff roles
-      if (
-        input.actorType === 'client' &&
-        !['client_admin', 'client_collaborator', 'client_approver', 'client_readonly'].includes(input.role)
-      ) {
-        throw new PortalError(400, 'INVALID_ROLE', 'Invalid client role specified.');
+      // Client admins/owners can only invite client roles, never AGW staff roles
+      if (input.actorType === 'client' && !VALID_CLIENT_ROLES.has(input.role)) {
+        throw new PortalError(400, 'INVALID_ROLE', 'Invalid workspace role specified.');
+      }
+      // Enforce 10-person cap (active members + non-expired pending invites)
+      if (input.actorType === 'client') {
+        const seats = this.countWorkspaceSeats(input.scopeId);
+        if (seats.total >= seats.limit) {
+          throw new PortalError(
+            409,
+            'WORKSPACE_MEMBER_LIMIT',
+            `This workspace has reached the ${seats.limit}-person limit (${seats.activeMembers} active, ${seats.pendingInvites} pending invites). Remove a member or revoke a pending invite first.`
+          );
+        }
       }
       inviter = actorUser;
     }
@@ -1145,6 +1354,20 @@ export class PortalStore {
       const existing = this.state.memberships.find(
         (m) => m.userId === user.id && m.scopeType === 'workspace' && m.scopeId === ws.id
       );
+      if (invite.actorType === 'client' && (!existing || existing.status !== 'active')) {
+        // Count active client members + OTHER pending invites (this invite already occupies a slot)
+        const otherActive = this.state.memberships.filter(
+          (m) => m.workspaceId === ws.id && m.actorType === 'client' && m.status === 'active'
+        ).length;
+        const limit = ws.memberLimit || MAX_WORKSPACE_MEMBERS;
+        if (otherActive >= limit) {
+          throw new PortalError(
+            409,
+            'WORKSPACE_MEMBER_LIMIT',
+            `This workspace has reached the ${limit}-person limit.`
+          );
+        }
+      }
       if (existing) {
         existing.status = 'active';
         existing.role = invite.role as WorkspaceRole;
@@ -1219,6 +1442,16 @@ export class PortalStore {
     let membership = this.state.memberships.find(
       (m) => m.userId === target.id && m.scopeType === 'workspace' && m.scopeId === ws.id
     );
+    if (input.actorType === 'client' && (!membership || membership.status !== 'active')) {
+      const seats = this.countWorkspaceSeats(ws.id);
+      if (seats.total >= seats.limit) {
+        throw new PortalError(
+          409,
+          'WORKSPACE_MEMBER_LIMIT',
+          `This workspace has reached the ${seats.limit}-person limit.`
+        );
+      }
+    }
     if (membership) {
       membership.status = 'active';
       membership.actorType = input.actorType;
@@ -1393,6 +1626,9 @@ export class PortalStore {
             .filter((i) => i.status === 'pending')
             .map(({ tokenHash: _h, ...safe }) => safe)
         : [],
+      verificationCodes: caps.includes('agw_codes:list')
+        ? this.state.agwVerificationCodes.map(({ codeHash: _ch, ...safe }) => safe)
+        : [],
       legacyQuarantine: caps.includes('legacy:quarantine_manage') ? this.state.legacyQuarantine : [],
     };
   }
@@ -1418,6 +1654,12 @@ export class PortalStore {
       (m) => m.workspaceId === workspaceId && m.status === 'active'
     );
     const announcements = this.getAnnouncementsForWorkspace(workspaceId, access.actorType);
+    const seats = this.countWorkspaceSeats(workspaceId);
+    const pendingInvitations = access.capabilities.includes('members:manage')
+      ? this.state.invitations
+          .filter((i) => i.scopeType === 'workspace' && i.scopeId === workspaceId && i.status === 'pending')
+          .map(({ tokenHash: _h, ...safe }) => safe)
+      : [];
 
     return {
       workspace: access.workspace,
@@ -1427,8 +1669,12 @@ export class PortalStore {
       actorType: access.actorType,
       capabilities: access.capabilities,
       isEmergencyAccess: access.isEmergencyAccess,
+      memberCount: seats.activeMembers,
+      pendingInviteCount: seats.pendingInvites,
+      memberLimit: seats.limit,
       projects,
       requests,
+      pendingInvitations,
       members: members.map((m) => ({
         id: m.id,
         userId: m.userId,
@@ -1732,7 +1978,10 @@ export class PortalStore {
   ): PortalWorkspace[] {
     const activeWorkspaces = this.state.workspaces.filter((w) => w.status === 'active');
     if (audienceType === 'all_active_brands') {
-      return activeWorkspaces;
+      // ONLY target AGW-verified active client workspaces — NEVER general free founder workspaces
+      return activeWorkspaces.filter(
+        (w) => w.kind === 'client_brand' && w.agwVerified === true && w.agwChannelActive === true
+      );
     }
     if (audienceType === 'selected_organizations') {
       const set = new Set(targetIds);
@@ -2115,7 +2364,10 @@ export class PortalStore {
       brandId,
       name: brandName,
       status: 'active',
-      clientInternalDiscussionEnabled: false,
+      clientInternalDiscussionEnabled: true,
+      memberLimit: MAX_WORKSPACE_MEMBERS,
+      agwVerified: false,
+      agwChannelActive: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -2135,7 +2387,9 @@ export class PortalStore {
     this.state.workspaces.push(workspace);
     this.state.brands.push(brand);
 
-    // Client who registered owns client_admin inside ONLY their own workspace
+    // Registering founder receives 'owner' role inside ONLY their own private workspace.
+    // IMPORTANT: General brands are NOT auto-connected to AGW, do NOT receive AGW messages,
+    // and do NOT share workspace data with AGW until an AGW-issued verification code is redeemed.
     this.state.memberships.push({
       id: makeId('mem'),
       userId: user.id,
@@ -2146,40 +2400,11 @@ export class PortalStore {
       workspaceId,
       organizationId: org.id,
       actorType: 'client',
-      role: 'client_admin',
+      role: 'owner',
       status: 'active',
       grantedBy: user.id,
       createdAt: now,
     });
-
-    // Explicitly assign the active AGW platform owner as initial account_lead for this inquiry thread
-    const owner = this.state.users.find(
-      (u) => u.platformRole === 'platform_owner' && u.status === 'active'
-    );
-    if (owner && owner.id !== user.id) {
-      this.state.memberships.push({
-        id: makeId('mem'),
-        userId: owner.id,
-        userEmail: owner.email,
-        userDisplayName: owner.displayName,
-        scopeType: 'workspace',
-        scopeId: workspaceId,
-        workspaceId,
-        organizationId: org.id,
-        actorType: 'agw_staff',
-        role: 'account_lead',
-        status: 'active',
-        grantedBy: user.id,
-        createdAt: now,
-      });
-      this.notify({
-        recipientUserId: owner.id,
-        workspaceId,
-        kind: 'message',
-        title: `New company registered: ${brandName}`,
-        targetRoute: `/portal?workspace=${workspaceId}`,
-      });
-    }
 
     let initialMessage: PortalMessage | null = null;
     if (introMessage) {
@@ -2207,7 +2432,7 @@ export class PortalStore {
       targetType: 'workspace',
       targetId: workspaceId,
       outcome: 'allow',
-      summary: `Registered company "${companyName}" and opened private communication space.`,
+      summary: `Registered private brand workspace "${companyName}" (not linked to AGW).`,
     });
 
     this.persist();
@@ -2393,6 +2618,552 @@ export class PortalStore {
     });
     this.persist();
     return rec;
+  }
+
+  // ------------------------------------------------------------------
+  // AGW Client Verification Codes (Strictly Distinct from Room Codes)
+  // ------------------------------------------------------------------
+
+  private generateAgwCode(): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Ambiguity-free Base32
+    const bytes = crypto.randomBytes(16);
+    let chars = '';
+    for (let i = 0; i < 16; i++) {
+      chars += alphabet[bytes[i] % alphabet.length];
+    }
+    return `AGW-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}-${chars.slice(12, 16)}`;
+  }
+
+  private normalizeAgwCode(raw: string): string {
+    return raw.trim().toUpperCase().replace(/\s+/g, '');
+  }
+
+  issueAgwVerificationCode(
+    actor: VerifiedActor,
+    input: { label: string; targetBrandHint?: string; expiresInHours?: number; assignedStaffUserId?: string }
+  ): { code: Omit<AgwVerificationCode, 'codeHash'>; rawCode: string } {
+    if (!isServerFeatureEnabled('agwVerification')) {
+      throw new PortalError(503, 'FEATURE_DISABLED', 'AGW verification codes are temporarily disabled.');
+    }
+    const issuer = this.assertPlatformCapability(actor, 'agw_codes:issue');
+    const label = sanitizeText(input.label, 100);
+    if (!label) {
+      throw new PortalError(400, 'INVALID_LABEL', 'A short label is required (e.g., client engagement name).');
+    }
+
+    const hours = Math.min(Math.max(Number(input.expiresInHours) || 72, 1), 168);
+    const rawCode = this.generateAgwCode();
+    const now = new Date();
+    const expires = new Date(now.getTime() + hours * 60 * 60 * 1000);
+
+    const record: AgwVerificationCode = {
+      id: makeId('vcd'),
+      codeHash: hashToken(rawCode),
+      codeHint: rawCode.slice(-4),
+      label,
+      targetBrandHint: sanitizeText(input.targetBrandHint, 80) || undefined,
+      status: 'active',
+      issuedBy: issuer.id,
+      issuedByName: issuer.displayName,
+      assignedStaffUserId: sanitizeText(input.assignedStaffUserId, 80) || issuer.id,
+      expiresAt: expires.toISOString(),
+      createdAt: now.toISOString(),
+    };
+    this.state.agwVerificationCodes.unshift(record);
+
+    this.recordAudit({
+      actorId: issuer.id,
+      actorEmail: issuer.email,
+      action: 'agw_code.issue',
+      scopeType: 'platform',
+      targetType: 'agw_verification_code',
+      targetId: record.id,
+      outcome: 'allow',
+      summary: `Issued one-time AGW verification code (ends in ${record.codeHint}, expires in ${hours}h). Raw code omitted.`,
+    });
+    this.persist();
+
+    const { codeHash: _hidden, ...safe } = record;
+    return { code: safe, rawCode };
+  }
+
+  listAgwVerificationCodes(actor: VerifiedActor): Array<Omit<AgwVerificationCode, 'codeHash'>> {
+    this.assertPlatformCapability(actor, 'agw_codes:list');
+    const now = Date.now();
+    return this.state.agwVerificationCodes.map(({ codeHash: _h, ...safe }) => {
+      if (safe.status === 'active' && new Date(safe.expiresAt).getTime() < now) {
+        return { ...safe, status: 'expired' as const };
+      }
+      return safe;
+    });
+  }
+
+  redeemAgwVerificationCode(
+    actor: VerifiedActor,
+    workspaceId: string,
+    rawInput: string
+  ): { workspace: PortalWorkspace; verifiedAt: string; assignedStaffName?: string } {
+    if (!isServerFeatureEnabled('agwVerification')) {
+      throw new PortalError(503, 'FEATURE_DISABLED', 'AGW verification code redemption is temporarily disabled.');
+    }
+    const { user, access } = this.assertWorkspaceCapability(actor, workspaceId, 'agw_channel:redeem');
+    const normalized = this.normalizeAgwCode(typeof rawInput === 'string' ? rawInput : '');
+
+    if (!normalized) {
+      throw new PortalError(400, 'CODE_REQUIRED', 'Enter your AGW verification code.');
+    }
+    // Explicitly prevent confusing normal Room meeting codes with AGW verification codes
+    if (/^ROOM[-_]/i.test(normalized) || /^\d{4}$/.test(normalized)) {
+      this.recordAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'agw_code.redeem',
+        scopeType: 'workspace',
+        scopeId: workspaceId,
+        outcome: 'deny',
+        summary: 'Rejected room meeting code entered in AGW verification field.',
+      });
+      throw new PortalError(
+        400,
+        'WRONG_CREDENTIAL_TYPE',
+        'That looks like a Room meeting code. Room meeting codes only join calls — AGW client verification requires a separate AGW-XXXX-XXXX-XXXX-XXXX code issued by Armen GlobalWorks.'
+      );
+    }
+    if (!/^AGW-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(normalized)) {
+      this.recordAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'agw_code.redeem',
+        scopeType: 'workspace',
+        scopeId: workspaceId,
+        outcome: 'deny',
+        summary: 'Rejected malformed AGW verification code (raw value omitted).',
+      });
+      throw new PortalError(400, 'INVALID_CODE_FORMAT', 'Invalid AGW verification code format.');
+    }
+
+    const codeHash = hashToken(normalized);
+    const codeRecord = this.state.agwVerificationCodes.find((c) => c.codeHash === codeHash);
+    if (!codeRecord) {
+      this.recordAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'agw_code.redeem',
+        scopeType: 'workspace',
+        scopeId: workspaceId,
+        outcome: 'deny',
+        summary: 'Invalid AGW verification code attempt (raw value omitted).',
+      });
+      throw new PortalError(404, 'CODE_INVALID', 'This AGW verification code is not valid.');
+    }
+    if (codeRecord.status === 'redeemed') {
+      this.recordAudit({
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'agw_code.redeem',
+        scopeType: 'workspace',
+        scopeId: workspaceId,
+        targetType: 'agw_verification_code',
+        targetId: codeRecord.id,
+        outcome: 'deny',
+        summary: `Rejected already-redeemed AGW code (ends in ${codeRecord.codeHint}).`,
+      });
+      throw new PortalError(409, 'CODE_ALREADY_USED', 'This AGW verification code has already been redeemed.');
+    }
+    if (codeRecord.status === 'revoked') {
+      throw new PortalError(410, 'CODE_REVOKED', 'This AGW verification code has been revoked.');
+    }
+    if (new Date(codeRecord.expiresAt).getTime() < Date.now()) {
+      codeRecord.status = 'expired';
+      this.persist();
+      throw new PortalError(410, 'CODE_EXPIRED', 'This AGW verification code has expired. Request a new one from Armen GlobalWorks.');
+    }
+    if (access.workspace.agwVerified && access.workspace.agwChannelActive) {
+      throw new PortalError(409, 'ALREADY_VERIFIED', 'This workspace already has an active verified AGW client channel.');
+    }
+
+    // Optional target brand hint guard prevents accidental redemption on the wrong workspace
+    if (codeRecord.targetBrandHint) {
+      const hintSlug = slugify(codeRecord.targetBrandHint);
+      const wsSlug = slugify(access.workspace.name);
+      if (hintSlug && wsSlug && hintSlug !== wsSlug) {
+        this.recordAudit({
+          actorId: user.id,
+          actorEmail: user.email,
+          action: 'agw_code.redeem',
+          scopeType: 'workspace',
+          scopeId: workspaceId,
+          targetType: 'agw_verification_code',
+          targetId: codeRecord.id,
+          outcome: 'deny',
+          summary: `Blocked redemption on mismatched workspace (code ends in ${codeRecord.codeHint}).`,
+        });
+        throw new PortalError(
+          403,
+          'WORKSPACE_MISMATCH',
+          'This verification code was issued for a different brand workspace. Switch to the intended workspace and try again.'
+        );
+      }
+    }
+
+    // Atomic single-use consumption
+    const now = new Date().toISOString();
+    codeRecord.status = 'redeemed';
+    codeRecord.redeemedAt = now;
+    codeRecord.redeemedWorkspaceId = workspaceId;
+    codeRecord.redeemedByUserId = user.id;
+
+    access.workspace.agwVerified = true;
+    access.workspace.agwChannelActive = true;
+    access.workspace.agwVerifiedAt = now;
+    access.workspace.agwVerifiedByCodeId = codeRecord.id;
+    access.workspace.agwRevokedAt = undefined;
+    access.workspace.updatedAt = now;
+
+    // Assign scoped AGW staff liaison ONLY to this verified workspace (never general brand spaces)
+    let assignedStaffName: string | undefined;
+    const liaison =
+      this.state.users.find((u) => u.id === codeRecord.assignedStaffUserId && u.isStaff && u.status === 'active') ||
+      this.state.users.find((u) => u.platformRole === 'platform_owner' && u.status === 'active');
+
+    if (liaison && liaison.id !== user.id) {
+      assignedStaffName = liaison.displayName;
+      const existingStaffMem = this.state.memberships.find(
+        (m) => m.userId === liaison.id && m.scopeType === 'workspace' && m.scopeId === workspaceId
+      );
+      if (existingStaffMem) {
+        existingStaffMem.status = 'active';
+        existingStaffMem.actorType = 'agw_staff';
+        existingStaffMem.role = 'account_lead';
+        existingStaffMem.revokedAt = undefined;
+        existingStaffMem.revokedBy = undefined;
+      } else {
+        this.state.memberships.push({
+          id: makeId('mem'),
+          userId: liaison.id,
+          userEmail: liaison.email,
+          userDisplayName: liaison.displayName,
+          scopeType: 'workspace',
+          scopeId: workspaceId,
+          workspaceId,
+          organizationId: access.organization.id,
+          actorType: 'agw_staff',
+          role: 'account_lead',
+          status: 'active',
+          grantedBy: codeRecord.issuedBy,
+          createdAt: now,
+        });
+      }
+      this.notify({
+        recipientUserId: liaison.id,
+        workspaceId,
+        kind: 'agw_verification',
+        title: `Verified AGW channel unlocked for ${access.brand.name}`,
+        targetRoute: `/portal?workspace=${workspaceId}`,
+      });
+    }
+
+    this.recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'agw_code.redeem',
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      targetType: 'agw_verification_code',
+      targetId: codeRecord.id,
+      outcome: 'allow',
+      summary: `Redeemed AGW verification code (ends in ${codeRecord.codeHint}); verified badge and direct AGW channel activated.`,
+    });
+    this.persist();
+    return { workspace: access.workspace, verifiedAt: now, assignedStaffName };
+  }
+
+  revokeAgwVerificationCode(actor: VerifiedActor, codeId: string): Omit<AgwVerificationCode, 'codeHash'> {
+    const revoker = this.assertPlatformCapability(actor, 'agw_codes:revoke');
+    const codeRecord = this.state.agwVerificationCodes.find((c) => c.id === codeId);
+    if (!codeRecord) {
+      throw new PortalError(404, 'CODE_NOT_FOUND', 'Verification code not found.');
+    }
+    codeRecord.status = 'revoked';
+    codeRecord.revokedAt = new Date().toISOString();
+    codeRecord.revokedBy = revoker.id;
+
+    this.recordAudit({
+      actorId: revoker.id,
+      actorEmail: revoker.email,
+      action: 'agw_code.revoke',
+      scopeType: 'platform',
+      targetType: 'agw_verification_code',
+      targetId: codeRecord.id,
+      outcome: 'allow',
+      summary: `Revoked AGW verification code (ends in ${codeRecord.codeHint}).`,
+    });
+    this.persist();
+    const { codeHash: _h, ...safe } = codeRecord;
+    return safe;
+  }
+
+  revokeAgwClientAccess(actor: VerifiedActor, workspaceId: string): PortalWorkspace {
+    const revoker = this.assertPlatformCapability(actor, 'agw_codes:revoke');
+    const ws = this.state.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) throw new PortalError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
+
+    const now = new Date().toISOString();
+    ws.agwVerified = false;
+    ws.agwChannelActive = false;
+    ws.agwRevokedAt = now;
+    ws.updatedAt = now;
+
+    // Immediately revoke AGW staff memberships on this workspace
+    for (const m of this.state.memberships) {
+      if (m.workspaceId === workspaceId && m.actorType === 'agw_staff' && m.status === 'active') {
+        m.status = 'revoked';
+        m.revokedAt = now;
+        m.revokedBy = revoker.id;
+      }
+    }
+
+    this.recordAudit({
+      actorId: revoker.id,
+      actorEmail: revoker.email,
+      action: 'agw_client.revoke',
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      targetType: 'workspace',
+      targetId: workspaceId,
+      outcome: 'allow',
+      summary: 'Revoked AGW verified badge and live AGW staff channel access. Prior records retained per audit policy.',
+    });
+    this.persist();
+    return ws;
+  }
+
+  // ------------------------------------------------------------------
+  // Honest AGW Staff Availability (No 24/7 Guarantee)
+  // ------------------------------------------------------------------
+
+  getAgwAvailability(): AgwAvailabilityInfo {
+    const staffUsers = this.state.users.filter((u) => u.isStaff && u.status === 'active');
+    const activeCount = staffUsers.filter((u) => u.availability === 'active').length;
+    const roster = staffUsers.map((u) => ({
+      displayName: u.displayName,
+      primaryTitle:
+        u.platformRole === 'acting_manager'
+          ? u.staffTitle || 'Editor at Armen VisualWorks'
+          : u.staffTitle || 'Owner',
+      secondaryTitle:
+        u.platformRole === 'acting_manager'
+          ? u.staffSecondaryTitle || 'Acting Manager at Armen GlobalWorks'
+          : u.staffSecondaryTitle || 'Armen GlobalWorks',
+      availability: u.availability || 'queued',
+    }));
+
+    if (activeCount > 0) {
+      return {
+        status: 'active',
+        headline: 'Team member currently active',
+        note: 'Verified client messages are delivered to your assigned channel. Response times depend on team workload.',
+        activeStaffCount: activeCount,
+        staffRoster: roster,
+      };
+    }
+
+    return {
+      status: 'queued',
+      headline: 'No staff active right now — messages are queued',
+      note: 'ROOM does not offer guaranteed 24/7 live response. Messages sent in a verified AGW client channel are saved securely and reviewed when our team is next online.',
+      activeStaffCount: 0,
+      staffRoster: roster,
+    };
+  }
+
+  updateStaffAvailability(actor: VerifiedActor, availability: StaffAvailabilityStatus): PortalUser {
+    const user = this.assertActiveUser(actor);
+    if (!user.isStaff) {
+      throw new PortalError(403, 'FORBIDDEN', 'Only AGW staff accounts can update staff availability.');
+    }
+    user.availability = availability === 'active' || availability === 'away' ? availability : 'queued';
+    user.updatedAt = new Date().toISOString();
+    this.persist();
+    return user;
+  }
+
+  // ------------------------------------------------------------------
+  // Optional Unlisted Public Profiles (Field-Level Opt-In Only)
+  // ------------------------------------------------------------------
+
+  getMyPublicProfile(actor: VerifiedActor): PublicProfile {
+    const user = this.assertActiveUser(actor);
+    const existing = this.state.publicProfiles.find((p) => p.userId === user.id);
+    if (existing) return existing;
+    return {
+      userId: user.id,
+      slug: slugify(user.displayName || user.id),
+      visibility: 'unlisted',
+      displayName: user.displayName || '',
+      bio: '',
+      website: '',
+      roleTitle: '',
+      showDisplayName: false,
+      showBio: false,
+      showWebsite: false,
+      showRole: false,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  updateMyPublicProfile(actor: VerifiedActor, input: Partial<PublicProfile>): PublicProfile {
+    if (!isServerFeatureEnabled('publicProfiles')) {
+      throw new PortalError(503, 'FEATURE_DISABLED', 'Public profiles are currently disabled.');
+    }
+    const user = this.assertActiveUser(actor);
+    const cleanSlug = slugify(input.slug || user.displayName || user.id);
+    const collision = this.state.publicProfiles.find((p) => p.slug === cleanSlug && p.userId !== user.id);
+    if (collision) {
+      throw new PortalError(409, 'SLUG_TAKEN', 'That profile link name is already in use.');
+    }
+    let cleanWebsite = sanitizeText(input.website, 200);
+    if (cleanWebsite && !/^https?:\/\//i.test(cleanWebsite)) {
+      cleanWebsite = '';
+    }
+    const now = new Date().toISOString();
+    const profile: PublicProfile = {
+      userId: user.id,
+      slug: cleanSlug,
+      visibility: input.visibility === 'public' ? 'public' : 'unlisted',
+      displayName: sanitizeText(input.displayName, 80),
+      bio: sanitizeText(input.bio, 400),
+      website: cleanWebsite,
+      roleTitle: sanitizeText(input.roleTitle, 80),
+      showDisplayName: Boolean(input.showDisplayName),
+      showBio: Boolean(input.showBio),
+      showWebsite: Boolean(input.showWebsite),
+      showRole: Boolean(input.showRole),
+      updatedAt: now,
+    };
+    const idx = this.state.publicProfiles.findIndex((p) => p.userId === user.id);
+    if (idx >= 0) {
+      this.state.publicProfiles[idx] = profile;
+    } else {
+      this.state.publicProfiles.push(profile);
+    }
+    this.recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'profile.update',
+      scopeType: 'platform',
+      targetType: 'public_profile',
+      targetId: profile.slug,
+      outcome: 'allow',
+      summary: `Updated profile visibility (${profile.visibility}). Email and workspace memberships remain private.`,
+    });
+    this.persist();
+    return profile;
+  }
+
+  getPublicProfileBySlug(slug: string): PublicProfileView | null {
+    if (!isServerFeatureEnabled('publicProfiles')) return null;
+    const target = this.state.publicProfiles.find((p) => p.slug === slugify(slug));
+    if (!target || target.visibility !== 'public') return null;
+    // STRICT field-level opt-in: NEVER expose email, activity, memberships, messages, notes, or files
+    return {
+      slug: target.slug,
+      ...(target.showDisplayName && target.displayName ? { displayName: target.displayName } : {}),
+      ...(target.showBio && target.bio ? { bio: target.bio } : {}),
+      ...(target.showWebsite && target.website ? { website: target.website } : {}),
+      ...(target.showRole && target.roleTitle ? { roleTitle: target.roleTitle } : {}),
+      updatedAt: target.updatedAt,
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Workspace Export & Confirmed Deletion Request
+  // ------------------------------------------------------------------
+
+  exportWorkspaceData(actor: VerifiedActor, workspaceId: string) {
+    const { user, access } = this.assertWorkspaceCapability(actor, workspaceId, 'workspace:export');
+    const members = this.state.memberships
+      .filter((m) => m.workspaceId === workspaceId && m.status === 'active')
+      .map((m) => ({
+        displayName: m.userDisplayName || 'Member',
+        actorType: m.actorType,
+        role: m.role,
+        joinedAt: m.createdAt,
+      }));
+    const projects = this.state.projects.filter((p) => p.workspaceId === workspaceId);
+    const requests = this.state.workRequests.filter(
+      (r) => r.workspaceId === workspaceId && r.visibility === 'shared'
+    );
+    const messages = this.state.messages
+      .filter((m) => m.workspaceId === workspaceId)
+      .map((m) => ({
+        senderName: m.senderName,
+        senderType: m.senderType,
+        content: m.content,
+        kind: m.kind,
+        createdAt: m.createdAt,
+      }));
+    const announcements = this.getAnnouncementsForWorkspace(workspaceId, access.actorType);
+
+    this.recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'workspace.export',
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      targetType: 'workspace',
+      targetId: workspaceId,
+      outcome: 'allow',
+      summary: 'Exported workspace records as JSON.',
+    });
+
+    return {
+      exportedAt: new Date().toISOString(),
+      workspace: {
+        id: access.workspace.id,
+        name: access.workspace.name,
+        organizationName: access.organization.name,
+        agwVerified: Boolean(access.workspace.agwVerified),
+        memberLimit: access.workspace.memberLimit || MAX_WORKSPACE_MEMBERS,
+        createdAt: access.workspace.createdAt,
+      },
+      members,
+      projects,
+      requests,
+      messages,
+      announcements,
+    };
+  }
+
+  requestWorkspaceDeletion(actor: VerifiedActor, workspaceId: string, confirmName: string) {
+    const { user, access } = this.assertWorkspaceCapability(actor, workspaceId, 'workspace:delete');
+    if (sanitizeText(confirmName, 120).toLowerCase() !== access.workspace.name.trim().toLowerCase()) {
+      throw new PortalError(400, 'CONFIRMATION_MISMATCH', 'Please type the exact workspace name to confirm deletion.');
+    }
+    const now = new Date().toISOString();
+    access.workspace.status = 'disabled';
+    access.workspace.agwChannelActive = false;
+    access.workspace.deletionRequestedAt = now;
+    access.workspace.deletionRequestedBy = user.id;
+    access.workspace.updatedAt = now;
+
+    this.recordAudit({
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'workspace.deletion_requested',
+      scopeType: 'workspace',
+      scopeId: workspaceId,
+      targetType: 'workspace',
+      targetId: workspaceId,
+      outcome: 'allow',
+      summary: 'Workspace disabled and queued for deletion review. Redacted security audit records retained per policy.',
+    });
+    this.persist();
+    return {
+      status: 'disabled_pending_deletion',
+      requestedAt: now,
+      retentionNote: 'Access is disabled immediately. Permanent record purge follows Armen GlobalWorks retention review; redacted security audit entries are retained.',
+    };
   }
 }
 

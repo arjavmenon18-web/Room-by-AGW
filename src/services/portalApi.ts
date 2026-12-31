@@ -1,14 +1,21 @@
 /**
- * ROOM by Armen GlobalWorks (AGW)
+ * ROOM by Armen GlobalWorks
  * Authenticated client API helper for /api/portal/*
+ *
+ * All responses are normalized defensively so UI views never crash on
+ * missing/undefined arrays from older deployments or partial responses.
  */
 
 import { auth } from './firebase';
 import type {
+  AgwAvailabilityInfo,
   AnnouncementAudienceType,
   LifecycleStatus,
   PlatformRole,
   PortalMeResponse,
+  PublicProfile,
+  PublicProfileView,
+  StaffAvailabilityStatus,
   WorkRequestStatus,
   WorkspaceRole,
 } from '../types/portal';
@@ -40,6 +47,13 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (!res.ok) {
+      throw new Error(`Portal service unavailable (${res.status}). Please retry shortly.`);
+    }
+    throw new Error('Unexpected response from portal service. Please refresh.');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data?.error || `Request failed (${res.status})`);
@@ -47,8 +61,77 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function normalizeMe(data: any): PortalMeResponse & { success: boolean } {
+  return {
+    success: Boolean(data?.success ?? true),
+    authenticated: Boolean(data?.authenticated),
+    needsOwnerBootstrap: Boolean(data?.needsOwnerBootstrap),
+    canClaimOwner: Boolean(data?.canClaimOwner),
+    user: data?.user || null,
+    platformCapabilities: asArray(data?.platformCapabilities),
+    workspaces: asArray<any>(data?.workspaces).map((item) => ({
+      ...item,
+      capabilities: asArray(item?.capabilities),
+    })),
+    unreadNotifications: Number(data?.unreadNotifications || 0),
+    featureFlags: data?.featureFlags && typeof data.featureFlags === 'object' ? data.featureFlags : undefined,
+  };
+}
+
+function normalizeSummary(data: any) {
+  return {
+    ...data,
+    capabilities: asArray<string>(data?.capabilities),
+    projects: asArray<any>(data?.projects),
+    requests: asArray<any>(data?.requests).map((r) => ({
+      ...r,
+      versions: asArray<any>(r?.versions),
+      approvals: asArray<any>(r?.approvals),
+    })),
+    members: asArray<any>(data?.members),
+    pendingInvitations: asArray<any>(data?.pendingInvitations),
+    announcements: asArray<any>(data?.announcements).map((a) => ({
+      ...a,
+      replies: asArray<any>(a?.replies),
+    })),
+    memberCount: Number(data?.memberCount ?? asArray(data?.members).length),
+    pendingInviteCount: Number(data?.pendingInviteCount ?? asArray(data?.pendingInvitations).length),
+    memberLimit: Number(data?.memberLimit ?? 10),
+  };
+}
+
+function normalizeAdminOverview(data: any) {
+  return {
+    ...data,
+    organizations: asArray<any>(data?.organizations),
+    brands: asArray<any>(data?.brands),
+    workspaces: asArray<any>(data?.workspaces),
+    staffUsers: asArray<any>(data?.staffUsers),
+    allUsers: asArray<any>(data?.allUsers),
+    memberships: asArray<any>(data?.memberships),
+    onboardingRequests: asArray<any>(data?.onboardingRequests),
+    pendingInvitations: asArray<any>(data?.pendingInvitations),
+    legacyQuarantine: asArray<any>(data?.legacyQuarantine),
+    verificationCodes: asArray<any>(data?.verificationCodes),
+  };
+}
+
 export const portalApi = {
-  getMe: () => request<PortalMeResponse & { success: boolean }>('/me'),
+  getMe: async () => normalizeMe(await request('/me')),
+
+  getFeatures: () => request<{ success: boolean; features: Record<string, any> }>('/features'),
+
+  getAgwAvailability: () => request<{ success: boolean } & AgwAvailabilityInfo>('/agw-availability'),
+
+  updateMyAvailability: (availability: StaffAvailabilityStatus) =>
+    request('/staff/availability', {
+      method: 'PATCH',
+      body: JSON.stringify({ availability }),
+    }),
 
   bootstrapOwner: () =>
     request('/bootstrap-owner', { method: 'POST' }),
@@ -64,13 +147,73 @@ export const portalApi = {
       body: JSON.stringify(payload),
     }),
 
-  getInbox: () =>
-    request<{ success: boolean; threads: import('../types/portal').InboxThreadSummary[] }>('/inbox'),
+  // Optional AGW client verification codes (distinct from Room meeting codes)
+  issueAgwCode: (payload: { label: string; targetBrandHint?: string; expiresInHours?: number }) =>
+    request<{
+      success: boolean;
+      rawCode: string;
+      code: { id: string; codeHint: string; label: string; expiresAt: string; status: string };
+    }>('/admin/agw-codes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
-  getMessages: (workspaceId: string) =>
-    request<{ success: boolean; messages: import('../types/portal').PortalMessage[] }>(
-      `/workspaces/${encodeURIComponent(workspaceId)}/messages`
+  listAgwCodes: async () => {
+    const res = await request('/admin/agw-codes');
+    return { ...res, codes: asArray<any>(res?.codes) };
+  },
+
+  revokeAgwCode: (codeId: string) =>
+    request(`/admin/agw-codes/${encodeURIComponent(codeId)}/revoke`, { method: 'POST' }),
+
+  revokeAgwClientAccess: (workspaceId: string) =>
+    request(`/admin/workspaces/${encodeURIComponent(workspaceId)}/agw-revoke`, { method: 'POST' }),
+
+  redeemAgwCode: (workspaceId: string, code: string) =>
+    request<{ success: boolean; workspace: any; assignedStaffName?: string }>(
+      '/agw-codes/redeem',
+      {
+        method: 'POST',
+        body: JSON.stringify({ workspaceId, code }),
+      }
     ),
+
+  // Optional unlisted public profiles
+  getMyPublicProfile: () =>
+    request<{ success: boolean; profile: PublicProfile }>('/profile'),
+
+  updateMyPublicProfile: (payload: Partial<PublicProfile>) =>
+    request<{ success: boolean; profile: PublicProfile }>('/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getPublicProfileBySlug: (slug: string) =>
+    request<{ success: boolean; profile: PublicProfileView }>(
+      `/profiles/${encodeURIComponent(slug)}`
+    ),
+
+  // Workspace export & deletion
+  exportWorkspace: (workspaceId: string) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/export`),
+
+  requestWorkspaceDeletion: (workspaceId: string, confirmName: string) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/delete-request`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmName }),
+    }),
+
+  getInbox: async () => {
+    const res = await request<{ success: boolean; threads: import('../types/portal').InboxThreadSummary[] }>('/inbox');
+    return { ...res, threads: asArray(res?.threads) };
+  },
+
+  getMessages: async (workspaceId: string) => {
+    const res = await request<{ success: boolean; messages: import('../types/portal').PortalMessage[] }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/messages`
+    );
+    return { ...res, messages: asArray(res?.messages) };
+  },
 
   sendMessage: (
     workspaceId: string,
@@ -122,7 +265,7 @@ export const portalApi = {
       body: JSON.stringify({ token }),
     }),
 
-  getAdminOverview: () => request('/admin/overview'),
+  getAdminOverview: async () => normalizeAdminOverview(await request('/admin/overview')),
 
   createOrganization: (payload: { name: string; primaryContactEmail?: string }) =>
     request('/admin/organizations', {
@@ -169,9 +312,15 @@ export const portalApi = {
       body: JSON.stringify({ workspaceId, reason, durationMinutes }),
     }),
 
-  getAuditLog: (limit = 100) => request(`/admin/audit?limit=${limit}`),
+  getAuditLog: async (limit = 100) => {
+    const res = await request(`/admin/audit?limit=${limit}`);
+    return { ...res, events: asArray<any>(res?.events) };
+  },
 
-  getAdminAnnouncements: () => request('/admin/announcements'),
+  getAdminAnnouncements: async () => {
+    const res = await request('/admin/announcements');
+    return { ...res, announcements: asArray<any>(res?.announcements) };
+  },
 
   previewAnnouncement: (audienceType: AnnouncementAudienceType, targetIds: string[]) =>
     request('/admin/announcements/preview', {
@@ -198,8 +347,8 @@ export const portalApi = {
       method: 'POST',
     }),
 
-  getWorkspaceSummary: (workspaceId: string) =>
-    request(`/workspaces/${encodeURIComponent(workspaceId)}/summary`),
+  getWorkspaceSummary: async (workspaceId: string) =>
+    normalizeSummary(await request(`/workspaces/${encodeURIComponent(workspaceId)}/summary`)),
 
   createProject: (workspaceId: string, payload: { title: string; description?: string; engagementType?: string }) =>
     request(`/workspaces/${encodeURIComponent(workspaceId)}/projects`, {
@@ -257,5 +406,8 @@ export const portalApi = {
       { method: 'POST', body: JSON.stringify({ content }) }
     ),
 
-  searchPortal: (query: string) => request(`/search?q=${encodeURIComponent(query)}`),
+  searchPortal: async (query: string) => {
+    const res = await request(`/search?q=${encodeURIComponent(query)}`);
+    return { ...res, results: asArray<any>(res?.results) };
+  },
 };

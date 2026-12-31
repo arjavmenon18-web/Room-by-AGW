@@ -1,56 +1,363 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Rooms collection
+
+    // ------------------------------------------------------------------
+    // Shared Security Helpers
+    // ------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['id', 'title', 'hostId', 'hostName'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.title, 160)
+        && isNonEmptyString(data.hostId, 128)
+        && isNonEmptyString(data.hostName, 120)
+        && (!('status' in data) || data.status in ['active', 'ended'])
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 20000))
+        && (!('isLocked' in data) || data.isLocked is bool)
+        && (!('meetSpaceUri' in data) || isOptionalString(data.meetSpaceUri, 500))
+        && (!('meetSpaceId' in data) || isOptionalString(data.meetSpaceId, 120))
+        && (!('agenda' in data) || (data.agenda is list && data.agenda.size() <= 50))
+        && (!('files' in data) || (data.files is list && data.files.size() <= 50));
+    }
+
+    function isRoomHost(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid;
+    }
+
+    function isValidRoomMessage(data) {
+      return data.keys().hasAll(['id', 'senderId', 'senderName', 'content', 'timestamp'])
+        && isValidId(data.id)
+        && data.senderId == request.auth.uid
+        && isNonEmptyString(data.senderName, 120)
+        && isNonEmptyString(data.content, 4000)
+        && data.timestamp is number
+        && (!('senderRole' in data) || data.senderRole in ['host', 'co-host', 'guest'])
+        && (!('senderAvatar' in data) || isOptionalString(data.senderAvatar, 1000));
+    }
+
+    function isValidParticipant(data, participantId) {
+      return data.keys().hasAll(['id', 'name', 'role', 'status'])
+        && data.id == participantId
+        && isValidId(participantId)
+        && isNonEmptyString(data.name, 120)
+        && data.role in ['host', 'co-host', 'guest']
+        && data.status in ['waiting', 'admitted', 'left']
+        && (!('avatar' in data) || isOptionalString(data.avatar, 1000))
+        && (!('isHost' in data) || data.isHost is bool)
+        && (!('audioEnabled' in data) || data.audioEnabled is bool)
+        && (!('videoEnabled' in data) || data.videoEnabled is bool)
+        && (!('isScreenSharing' in data) || data.isScreenSharing is bool)
+        && (!('isHandRaised' in data) || data.isHandRaised is bool)
+        && (!('connectionQuality' in data) || data.connectionQuality in ['excellent', 'good', 'fair'])
+        && (!('lastSeen' in data) || data.lastSeen is number);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName'])
+        && data.uid == userId
+        && isNonEmptyString(data.displayName, 120)
+        && (!('avatar' in data) || isOptionalString(data.avatar, 1000))
+        && (!('updatedAt' in data) || isOptionalString(data.updatedAt, 64));
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['id', 'title', 'type', 'ownerId', 'memberIds'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.title, 160)
+        && data.type in ['direct', 'group', 'project']
+        && isNonEmptyString(data.ownerId, 128)
+        && data.memberIds is list
+        && data.memberIds.size() >= 1
+        && data.memberIds.size() <= 25
+        && data.ownerId in data.memberIds
+        && (!('workspaceId' in data) || isOptionalString(data.workspaceId, 100))
+        && (!('projectId' in data) || isOptionalString(data.projectId, 100))
+        && (!('isPinned' in data) || data.isPinned is bool)
+        && (!('isMuted' in data) || data.isMuted is bool);
+    }
+
+    function isConversationMember(conversationId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/conversations/$(conversationId))
+        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberIds;
+    }
+
+    function isValidDirectMessage(data, conversationId) {
+      return data.keys().hasAll(['id', 'conversationId', 'senderId', 'content'])
+        && isValidId(data.id)
+        && data.conversationId == conversationId
+        && data.senderId == request.auth.uid
+        && isNonEmptyString(data.content, 8000)
+        && (!('senderName' in data) || isOptionalString(data.senderName, 120))
+        && (!('rawTimestamp' in data) || data.rawTimestamp is number)
+        && (!('type' in data) || data.type in ['text', 'file', 'system', 'room-invite']);
+    }
+
+    function isValidKeepItem(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'status', 'createdById'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.title, 200)
+        && (!('content' in data) || (data.content is string && data.content.size() <= 10000))
+        && data.category in ['idea', 'decision', 'task', 'reference', 'question']
+        && data.status in ['suggested', 'confirmed', 'dismissed']
+        && (!('visibility' in data) || data.visibility in ['private', 'shared', 'internal'])
+        && isNonEmptyString(data.createdById, 128)
+        && (!('workspaceId' in data) || isOptionalString(data.workspaceId, 100))
+        && (!('projectId' in data) || isOptionalString(data.projectId, 100));
+    }
+
+    function isValidMeetingRecord(data) {
+      return data.keys().hasAll(['id', 'roomId', 'roomTitle', 'hostId'])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isNonEmptyString(data.roomTitle, 160)
+        && isNonEmptyString(data.hostId, 128)
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 20000))
+        && (!('decisions' in data) || (data.decisions is list && data.decisions.size() <= 100))
+        && (!('tasks' in data) || (data.tasks is list && data.tasks.size() <= 100));
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'title', 'ownerId', 'memberIds'])
+        && isValidId(data.id)
+        && isNonEmptyString(data.title, 160)
+        && (!('description' in data) || (data.description is string && data.description.size() <= 4000))
+        && isNonEmptyString(data.ownerId, 128)
+        && data.memberIds is list
+        && data.memberIds.size() >= 1
+        && data.memberIds.size() <= 25
+        && data.ownerId in data.memberIds
+        && (!('timeline' in data) || (data.timeline is list && data.timeline.size() <= 200));
+    }
+
+    // ------------------------------------------------------------------
+    // Read-only client connectivity probe (contains no PII)
+    // ------------------------------------------------------------------
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Live Meeting Rooms (supports verified & anonymous room guests)
+    // ------------------------------------------------------------------
     match /rooms/{roomId} {
-      allow read, create, update: if true;
-      allow delete: if request.auth != null;
+      allow get: if isSignedIn() && isValidId(roomId);
+      allow list: if isSignedIn() && resource.data.hostId == request.auth.uid;
 
-      // Messages subcollection
+      allow create: if isSignedIn()
+        && isValidId(roomId)
+        && request.resource.data.id == roomId
+        && request.resource.data.hostId == request.auth.uid
+        && isValidRoom(request.resource.data);
+
+      allow update: if isSignedIn()
+        && isValidId(roomId)
+        && request.resource.data.hostId == resource.data.hostId
+        && request.resource.data.id == resource.data.id
+        && (
+          (resource.data.hostId == request.auth.uid && isValidRoom(request.resource.data))
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes', 'updatedAt'])
+            && request.resource.data.notes is string
+            && request.resource.data.notes.size() <= 20000
+            && request.resource.data.updatedAt == request.time
+          )
+        );
+
+      allow delete: if isSignedIn() && resource.data.hostId == request.auth.uid;
+
       match /messages/{messageId} {
-        allow read, create, update: if true;
-        allow delete: if request.auth != null;
+        allow get, list: if isSignedIn() && isValidId(roomId);
+        allow create: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && request.resource.data.id == messageId
+          && isValidRoomMessage(request.resource.data);
+        allow update: if isSignedIn()
+          && resource.data.senderId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content', 'reactions'])
+          && isNonEmptyString(request.resource.data.content, 4000);
+        allow delete: if isSignedIn()
+          && (resource.data.senderId == request.auth.uid || isRoomHost(roomId));
       }
 
-      // Participants subcollection
       match /participants/{participantId} {
-        allow read, create, update: if true;
-        allow delete: if true;
+        allow get, list: if isSignedIn() && isValidId(roomId);
+        allow create, update: if isSignedIn()
+          && isValidId(roomId)
+          && isValidParticipant(request.resource.data, participantId)
+          && (participantId == request.auth.uid || isRoomHost(roomId))
+          && (
+            request.resource.data.role != 'host'
+            || isRoomHost(roomId)
+            || !exists(/databases/$(database)/documents/rooms/$(roomId))
+          );
+        allow delete: if isSignedIn()
+          && (participantId == request.auth.uid || isRoomHost(roomId));
       }
     }
 
-    // User profiles collection
+    // ------------------------------------------------------------------
+    // User Profiles & Owner-Only Private PII Split
+    // ------------------------------------------------------------------
     match /users/{userId} {
-      allow read: if true;
-      allow write: if true;
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create, update: if isOwner(userId) && isValidUserProfile(request.resource.data, userId);
+      allow delete: if isOwner(userId);
+
+      match /private/{docId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('email' in request.resource.data) || (request.resource.data.email is string && request.resource.data.email.size() <= 180));
+        allow delete: if isOwner(userId);
+      }
     }
 
-    // ROOM Chat Conversations
+    // ------------------------------------------------------------------
+    // Persistent ROOM Chat Conversations (verified accounts, members only)
+    // ------------------------------------------------------------------
     match /conversations/{conversationId} {
-      allow read, create, update: if true;
-      allow delete: if request.auth != null;
+      allow get: if isVerifiedUser() && request.auth.uid in resource.data.memberIds;
+      allow list: if isVerifiedUser() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isVerifiedUser()
+        && isValidId(conversationId)
+        && request.resource.data.id == conversationId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.auth.uid in request.resource.data.memberIds
+        && isValidConversation(request.resource.data);
+
+      allow update: if isVerifiedUser()
+        && request.auth.uid in resource.data.memberIds
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.id == resource.data.id
+        && (
+          (resource.data.ownerId == request.auth.uid && isValidConversation(request.resource.data))
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'updatedAt', 'unreadCount', 'isPinned', 'isMuted'])
+        );
+
+      allow delete: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
 
       match /messages/{messageId} {
-        allow read, create, update: if true;
-        allow delete: if request.auth != null;
+        allow get, list: if isConversationMember(conversationId);
+        allow create: if isConversationMember(conversationId)
+          && isValidId(messageId)
+          && request.resource.data.id == messageId
+          && isValidDirectMessage(request.resource.data, conversationId);
+        allow update: if isConversationMember(conversationId)
+          && request.resource.data.senderId == resource.data.senderId
+          && request.resource.data.conversationId == resource.data.conversationId
+          && (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'savedToKeepId'])
+            || (resource.data.senderId == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['content', 'reactions', 'savedToKeepId'])
+              && isNonEmptyString(request.resource.data.content, 8000))
+          );
+        allow delete: if isConversationMember(conversationId) && resource.data.senderId == request.auth.uid;
       }
     }
 
-    // ROOM Keep Items (Intelligent Memory)
+    // ------------------------------------------------------------------
+    // ROOM Keep Items (verified accounts, strictly owner-scoped)
+    // ------------------------------------------------------------------
     match /keepItems/{itemId} {
-      allow read, create, update, delete: if true;
+      allow get, list: if isVerifiedUser() && resource.data.createdById == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(itemId)
+        && request.resource.data.id == itemId
+        && request.resource.data.createdById == request.auth.uid
+        && isValidKeepItem(request.resource.data);
+
+      allow update: if isVerifiedUser()
+        && resource.data.createdById == request.auth.uid
+        && request.resource.data.createdById == resource.data.createdById
+        && request.resource.data.id == resource.data.id
+        && isValidKeepItem(request.resource.data);
+
+      allow delete: if isVerifiedUser() && resource.data.createdById == request.auth.uid;
     }
 
-    // ROOM Meeting Records (Post-meeting persistent archives)
+    // ------------------------------------------------------------------
+    // Meeting Archive Records (verified accounts, host-owned)
+    // ------------------------------------------------------------------
     match /meetingRecords/{recordId} {
-      allow read, create, update: if true;
-      allow delete: if request.auth != null;
+      allow get, list: if isVerifiedUser() && resource.data.hostId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && request.resource.data.id == recordId
+        && request.resource.data.hostId == request.auth.uid
+        && isValidMeetingRecord(request.resource.data);
+
+      allow update: if isVerifiedUser()
+        && resource.data.hostId == request.auth.uid
+        && request.resource.data.hostId == resource.data.hostId
+        && request.resource.data.id == resource.data.id
+        && isValidMeetingRecord(request.resource.data);
+
+      allow delete: if isVerifiedUser() && resource.data.hostId == request.auth.uid;
     }
 
-    // ROOM Projects
+    // ------------------------------------------------------------------
+    // Projects (verified accounts, member-scoped)
+    // ------------------------------------------------------------------
     match /projects/{projectId} {
-      allow read, create, update: if true;
-      allow delete: if request.auth != null;
+      allow get, list: if isVerifiedUser() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isVerifiedUser()
+        && isValidId(projectId)
+        && request.resource.data.id == projectId
+        && request.resource.data.ownerId == request.auth.uid
+        && request.auth.uid in request.resource.data.memberIds
+        && isValidProject(request.resource.data);
+
+      allow update: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.id == resource.data.id
+        && isValidProject(request.resource.data);
+
+      allow delete: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Default Deny Catch-All
+    // ------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

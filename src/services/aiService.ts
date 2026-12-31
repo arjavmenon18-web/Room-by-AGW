@@ -3,6 +3,8 @@
  * Connects to server-side Gemini API endpoints
  */
 
+import { getAuthHeaders } from '../utils/authHeaders';
+
 export interface SummarizeMeetingParams {
   roomName: string;
   notes: string;
@@ -16,7 +18,7 @@ export class AiService {
     try {
       const res = await fetch('/api/ai/summarize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify(params),
       });
 
@@ -39,7 +41,7 @@ export class AiService {
     try {
       const res = await fetch('/api/ai/ask', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ question, roomContext }),
       });
 

@@ -264,9 +264,9 @@ export const CaptureMemoryModal: React.FC<CaptureMemoryModalProps> = ({
             </label>
             <div className="grid grid-cols-3 gap-2">
               {[
-                { value: 'private' as const, label: 'Private to me', desc: 'Personal only' },
-                { value: 'shared' as const, label: 'Shared', desc: 'Client & team' },
-                { value: 'internal' as const, label: 'Internal only', desc: 'AGW staff only' },
+                { value: 'private' as const, label: 'Private to me', desc: 'Only your account' },
+                { value: 'shared' as const, label: 'Shared', desc: 'Workspace members only' },
+                { value: 'internal' as const, label: 'Internal only', desc: 'AGW staff (verified channel)' },
               ].map((opt) => (
                 <button
                   key={opt.value}

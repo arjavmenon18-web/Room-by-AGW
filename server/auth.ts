@@ -176,3 +176,30 @@ export function createRequireAuthMiddleware(verifier: TokenVerifier = verifyFire
     }
   };
 }
+
+/**
+ * Lightweight sliding-window rate limiter keyed by authenticated actor UID or client IP.
+ */
+export function createRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, number[]>();
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const ip =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket.remoteAddress ||
+      'unknown';
+    const key = req.actor?.uid ? `uid:${req.actor.uid}` : `ip:${ip}`;
+    const now = Date.now();
+    const list = (buckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (list.length >= maxRequests) {
+      return res.status(429).json({
+        success: false,
+        code: 'RATE_LIMITED',
+        error: 'Too many requests. Please try again shortly.',
+      });
+    }
+    list.push(now);
+    buckets.set(key, list);
+    next();
+  };
+}
+

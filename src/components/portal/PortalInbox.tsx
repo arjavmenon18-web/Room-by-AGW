@@ -12,6 +12,7 @@ import {
 import { portalApi } from '../../services/portalApi';
 import { useMeeting } from '../../context/MeetingContext';
 import { AgwEmblem } from '../AgwEmblem';
+import { getAuthHeaders } from '../../utils/authHeaders';
 import type {
   InboxThreadSummary,
   PortalMessage,
@@ -69,7 +70,7 @@ export const PortalInbox: React.FC<PortalInboxProps> = ({
     if (!quiet) setLoadingThreads(true);
     try {
       const res = await portalApi.getInbox();
-      const list = res.threads || [];
+      const list: InboxThreadSummary[] = Array.isArray(res.threads) ? (res.threads as InboxThreadSummary[]) : [];
       setThreads(list);
       setSelectedId((prev) => {
         if (prev && list.some((t) => t.workspace.id === prev)) return prev;
@@ -89,10 +90,10 @@ export const PortalInbox: React.FC<PortalInboxProps> = ({
     if (!quiet) setLoadingMessages(true);
     try {
       const res = await portalApi.getMessages(wsId);
-      const list = res.messages || [];
+      const list: PortalMessage[] = Array.isArray(res.messages) ? (res.messages as PortalMessage[]) : [];
       setMessages(list);
       const hasUnread = list.some(
-        (m) => m.senderId !== currentUser.id && !m.readBy.includes(currentUser.id)
+        (m) => m.senderId !== currentUser.id && !(Array.isArray(m.readBy) && m.readBy.includes(currentUser.id))
       );
       if (hasUnread) {
         await portalApi.markMessagesRead(wsId).catch(() => {});
@@ -174,7 +175,7 @@ export const PortalInbox: React.FC<PortalInboxProps> = ({
     try {
       const roomRes = await fetch('/api/rooms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           name: `${activeThread.brand.name} — ROOM Call`,
           hostId: currentUser.id,

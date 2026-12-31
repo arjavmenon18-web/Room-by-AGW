@@ -1,0 +1,196 @@
+ROOM MAJOR-UPDATE IMPLEMENTATION PROMPT
+
+Act as the senior full-stack engineer responsible for implementing ROOM’s major product and platform update. Work from the actual repository and available environments. Do not treat this prompt, the public site, prior planning documents, screenshots, or owner-provided assessments as proof that a feature is implemented correctly. Inspect the code, test results, runtime configuration, deployed behavior and data model, then implement the approved work end-to-end in safe phases.
+
+This is an implementation task, not a plan-only assignment. Audit first, document what is real, then make changes, run tests, fix failures and leave the work in a reviewable state. Do not claim success based only on code existing or unit tests passing.
+
+PRODUCT AND IMPLEMENTATION CONSTRAINTS
+
+ROOM is operated by Armen GlobalWorks (AGW) at https://room.armenworks.com. ROOM is a general platform for founders and brands. It is not exclusively an AGW client-communication portal.
+
+Core product decisions:
+- Any company may register for free.
+- A brand workspace supports up to 10 active people.
+- General users can use their workspace’s released tools, including brand-internal chat and video/Rooms, without connecting to AGW.
+- General users choose whether to engage with AGW. Do not silently add AGW staff, expose workspace data to AGW, or create an AGW client channel just because someone registers.
+- A separate verified AGW client relationship and direct communication channel are unlocked only after an AGW client manually redeems an AGW-issued code for the intended workspace.
+- Arjav’s role is Owner/Admin in the applicable workspace. Ray Johns is represented as Editor at Armen VisualWorks and Acting Manager at Armen GlobalWorks. These roles are context-scoped and must not have an AI label.
+- Existing data must be preserved through releases and migrations.
+- The owner will provide a separate UI redesign prompt. Implement functional UI and accessibility requirements in this master scope, but do not replace it with an independently invented visual redesign. Coordinate with the separate visual prompt and preserve working design components where possible.
+
+TREAT THE CURRENT FEATURE ASSESSMENTS AS HYPOTHESES
+
+The owner supplied the following Gemini review. Independently verify each item against implementation, data flows, tests and actual behavior before relying on it. Percentages are rough owner-provided estimates, not requirements or proof:
+- Brand Mail/custom-domain email: estimated 40–50%, reportedly a sample preview. UI, brand kit, HTML signature generator, composer, AI polish, internal notes and auth-guarded preview routes are said to exist. A real provider connection, domain DNS setup and verification (SPF/DKIM/DMARC), persistent storage and per-workspace isolation are said to be missing.
+- Feedback/review/approval: estimated 30–40%. Deliverable requests, version tracking, approve/request-changes actions and Portal tests are said to exist. Dedicated feedback/review forms, file previews/uploads, richer threads and synchronization into AGW’s main workflow are said to be missing.
+- Invoice generator: estimated 0%. A disabled flag, roadmap card and mock Brand Mail attachment items are said to be all that exist; builder, PDF export, persistence and tax handling are said to be absent.
+- Other brand utilities: estimated 0%; no specific utilities are defined.
+- 10-person workspace cap and AGW client-code verification: said to be implemented and passing automated Portal-backend tests, but tied to broader database and live-domain blockers.
+
+Record what you verify, the evidence and confidence. Distinguish tests of isolated backend components from production-connected user journeys. A passing Portal backend test does not prove that sign-in, Portal rendering, persistence, code redemption or data isolation works on the live site.
+
+PHASE 0 — INSPECT AND ESTABLISH A SAFE BASELINE
+
+Before changing code:
+1. Inspect the repository structure, branch/status, build/test commands, framework, dependency versions, deployment configuration and available environments. Do not assume a stack or replace it unnecessarily.
+2. Inventory actual data stores, tenant model, account/authentication provider, session handling, file/object storage, search index, background jobs, realtime/video/email providers, environment variables/secrets, migrations and deployment process.
+3. Identify what is live, incomplete, mock-only, behind a flag, or merely represented in interface copy. Check whether test fixtures or preview data are reachable in production.
+4. Inspect existing unit, integration, end-to-end, authorization, migration and load tests. Run relevant baseline tests and record exact results, failures and missing coverage.
+5. Reproduce the signed-out portal crash if possible. Observed message: `Cannot read properties of undefined (reading 'length')`.
+6. Inspect the sign-in flow. During earlier live inspection, the Portal’s “Continue with Google” and header “Sign in” buttons did not open a visible sign-in screen or new tab. Determine whether this is browser-specific, a blocked popup, a broken client action, missing auth configuration or another failure. Test the supported application flow and report what is verified.
+7. Compare implementation against https://room.armenworks.com/privacy and https://room.armenworks.com/terms. These pages describe Firebase Authentication, Google Meet permissions, WebRTC, workspace separation, hashed invitation tokens, approval version behavior, data ownership and retention. Verify every claim against actual code and configuration. Correct or flag any mismatch; never leave an unsupported security or privacy claim unchallenged.
+8. Produce a current-state evidence table: module, owner-reported status, actual status, evidence, missing pieces, risk and next action.
+
+Do not stop after the audit unless access to the repository or required infrastructure genuinely blocks implementation. Implement as much as possible safely and identify external dependencies precisely.
+
+CORE ARCHITECTURE AND SHARED DATA MODEL
+
+Use the existing application architecture when sound. Extend it in small, reviewable changes rather than rewriting without need. Keep distinct: (1) Account — authenticated human identity, login identifiers, recovery, authenticators and sessions; (2) Workspace — brand/company tenant with its own content, settings, owner and membership; (3) Membership — a person’s scoped role/status within each workspace; (4) Profile — optional presentation data, never an authorization key; (5) AGW verification — a controlled relationship to a particular workspace, not a global user property; and (6) AGW direct channel — a separate, explicitly permissioned communication resource, not ordinary brand chat.
+
+Use immutable identifiers and explicit workspace context. Make tenant scope enforceable at the data-access boundary. Every workspace-owned row, object, conversation, file, event, search document, notification, export and background job must carry or derive a validated workspace scope.
+
+Keep private data private by default. Users may choose whether profile fields are visible and to whom. Public profile visibility is optional. Do not expose email addresses, personal details, activity, membership, private messages/notes, invite history or files to other workspaces or anonymous visitors by default.
+
+Create and maintain a server-side role/capability matrix:
+- Owner: workspace ownership/transfer; manages admins, settings and deletion requests.
+- Admin: manages members, invitations, roles and permitted settings/content.
+- Editor: creates/edits content explicitly allowed by the workspace.
+- Member: participates in allowed workspace activity.
+- Viewer: read-only access to expressly shared resources.
+- AGW operator/support: separate AGW role namespace, never inferred from a customer workspace role.
+
+Do not assign authority based on a person’s name. Arjav’s and Ray’s roles must be real scoped memberships. Ray’s display labels must be scoped to the relevant organization, without an AI label.
+
+WORKSPACE REGISTRATION, INVITATIONS AND AGW CLIENT VERIFICATION
+
+Implement and test free company registration and initial workspace ownership; enforcement of the 10-active-person cap at the server/data boundary including concurrent invitations and membership changes; a workspace switcher if multi-workspace membership is supported; workspace-scoped roles/invitations; single-use, expiring, revocable invitation tokens stored safely, preferably hashed, with rate limits and no role escalation; and immediate enforcement of member removal, role change, suspension and session/capability revocation.
+
+Implement a distinct AGW client-code lifecycle. Codes must be issued by authorized AGW operators, unique/high-entropy, scoped appropriately, expiring and revocable. Redemption requires an authenticated user to select and confirm the intended workspace. Redemption must be atomic and single-use, rate-limited, non-enumerating on error, and never expose raw codes in logs, URLs, analytics or screenshots. Audit issuance, redemption and revocation with actor, workspace, timestamp and outcome. No automatic client verification from account creation, email domain, profile, guessed code or general invitation.
+
+Before redemption, a non-client workspace must not read or send AGW direct-channel content. After redemption, only authorized members of the verified workspace and explicitly authorized AGW participants may access that channel. Do not expose ordinary workspace chat, notes, files or meetings to AGW because the channel was enabled.
+
+Current Portal language says registration opens an immediate dedicated AGW channel. Correct product behavior and copy so general signup does not imply AGW access. Keep meeting room codes separate from AGW verification codes.
+
+EXISTING MODULES: INSPECT, PRESERVE AND COMPLETE
+
+Portal and inbox: fix the runtime crash and add robust loading, empty, error and retry states. Verify signed-out, signed-in, unverified and verified views. Separate the general workspace experience from the AGW client channel. Implement direct messages, unread state, request handling, attachments and approvals only as verified by architecture/product requirements. Enforce correct audience on each message, request, attachment, notification and export. Do not make approval appear legal/contractual unless separately specified and reviewed.
+
+Chat: preserve Direct, Project and Group concepts if they work. Enforce conversation membership/workspace scope on every endpoint. Test persistence, server ordering, retries, duplicate submissions, reconnects, unread state, notifications, search and member removal. Search snippets and notifications must not reveal unauthorized messages.
+
+Keep/Notes: preserve verified categories (Idea, Decision, Task, Reference, Question), title/details, project association, tags, note content and access choices. Revisit “Private to me,” “Shared — Client & team,” and “Internal only — AGW staff only.” In a general platform, “Shared” must clearly say which workspace people can see it and must not imply AGW access. AGW-only visibility is only for authorized AGW resources. Apply identical permissions in search, notifications, exports and previews.
+
+Rooms/video: preserve verified creation, joining, codes/links, waiting-room controls and Portal integration. Keep meeting codes distinct from AGW codes. Protect room creation, joins, participant lists, signaling and metadata by workspace/room permissions. Define expiry/revocation and test unauthorized entry, waiting rooms, network degradation, reconnects and provider failures. Do not enable recording by default; if recording exists or is planned, identify data flow, notices, permissions, storage, retention and deletion before exposing it. Do not claim a participant count until measured on the actual provider/clients.
+
+Search/meeting records: preserve unified-search intent across Chat, Keep and meeting records/transcripts only if those sources actually exist. Apply source-object permissions to results, snippets, filters, exports and recent history. Determine whether transcripts are stored, generated, sent to third parties or only indexed. No cross-workspace search except explicitly authorized AGW/admin paths.
+
+Settings/guest mode: inspect camera, microphone, audio, appearance and account settings. Determine whether “Temporary guest session” is local or server-stored; do not silently discard/migrate guest data. Verify sign-in/recovery and avoid showing logged-in status for a guest. Maintain accessibility without starting the separate visual redesign.
+
+BRAND MAIL: COMPLETE THE APPROVED EMAIL MODULE TRUTHFULLY
+
+Determine what “custom-domain email hosting” means in code/product requirements. Do not present an outbound email API as full mailbox hosting. If the code matches the owner’s assessment, verify/finish the existing brand kit, HTML signature generator, composer, AI polish, internal notes and auth-guarded previews; preview routes and mock attachments are not production email capabilities.
+
+Implement where supported by actual architecture:
+1. Persistent workspace-scoped Brand Mail configuration/assets.
+2. Per-workspace domain ownership verification using unique DNS challenge and visible status.
+3. DNS setup/validation for required records. Explain MX, SPF, DKIM, DMARC; detect invalid/conflicting records and multiple SPF records. Never silently overwrite customer DNS.
+4. Provider adapter around an approved real provider (e.g. Resend or Postmark only if chosen/configured in actual environment). Use approved secret management; never hardcode credentials or expose them client-side.
+5. Real sending with sender/domain authorization, quotas, templates, queued delivery, idempotency, retry policy, bounces, complaints, suppression, delivery events, audit history and tenant isolation.
+6. Secure workspace-scoped preview, draft, signature, brand-kit and internal-note storage with role checks. One workspace cannot read/send through another’s domain or credentials.
+7. Opt-in AI polish only through an approved/configured AI service. Do not send private drafts externally without clear consent/configuration; show honest unavailable state if no provider exists.
+8. Separate transactional email from bulk/marketing. Do not add campaigns/import lists without distinct consent, unsubscribe, abuse and compliance requirements.
+
+If true mailbox hosting is required (inbound SMTP, mailbox storage, IMAP/webmail, spam filtering and recovery), identify the provider/dependency required. Domain-based outbound sending is not hosted inboxes. If credentials/provider configuration are unavailable, implement boundary/config UI and honest “configuration required” state; report exact non-secret setup needed. Never simulate successful production delivery.
+
+FEEDBACK, REVIEWS AND APPROVALS: FINISH END-TO-END
+
+Verify reported deliverable requests, version tracking and approve/request-changes actions against code/tests. Preserve sound features and add:
+- Dedicated workspace-scoped feedback/review forms with audience and purpose visible before submission.
+- Project/deliverable threads with comments, replies, revision rounds and clear statuses.
+- Secure uploads/previews, type/size validation, private storage, malware scan/quarantine where available, expiring authorized downloads and deletion handling.
+- Approval records tied to exact immutable deliverable revision/snapshot/hash. Later revision cannot rewrite prior approval.
+- Clear draft, submitted, changes requested, approved and superseded states, mapped to existing data where possible.
+- Durable, idempotent sync of verified AGW client feedback into AGW’s actual main workflow. Identify source of truth first; use retries/reconciliation, avoid silent copies and duplicates.
+- Separate brand-owned feedback from verified AGW project-review spaces.
+- Internal notes and client-visible comments clearly distinguished and permissions enforced on reads, writes, search, notifications and exports.
+- No public testimonial from private feedback without separate explicit consent covering content, attribution and use, plus withdrawal.
+- Approval labels mean workflow acknowledgment only unless separately reviewed/authorized as a signature or contract acceptance.
+
+INVOICE GENERATOR: BUILD THE ACTUAL FEATURE
+
+Do not mistake a roadmap card, flag or mock attachment for an invoice system. Build end-to-end:
+- Workspace-scoped drafts, issuer/customer details, line items, quantity/unit price, supported discounts, currency, configurable tax fields, notes and decimal-safe totals.
+- Deterministic rounding tested at currency/tax boundaries.
+- Preview and issue flows; transactional unique per-workspace invoice numbers; immutable issued snapshots.
+- Secure printable PDF generation and authorized download/delivery tied to issued snapshot.
+- Status history/audit events: draft, issued, sent, viewed only if measurable, paid only if payment is integrated, voided and corrected.
+- No silent edit/delete of issued documents; define linked void/replacement/adjustment/credit-note rules before release.
+- Role access, tenant isolation, idempotency and secure notifications.
+- No card processing unless separately specified.
+
+Tax configuration is not legal compliance. Do not hardcode UAE VAT treatment or claim compliance without qualified review. Document supported markets/unresolved obligations.
+
+FUTURE BRAND UTILITIES
+
+No specific additional utilities are defined. Do not invent, build or advertise unspecified tools. Create/reuse a clear module/permissions/migration/flag pattern so approved tools can be added later. Mark unimplemented items Planned.
+
+DATA SAFETY, MIGRATIONS AND OWNERSHIP
+
+For accounts, workspaces, memberships, invites, profiles, chat, Keep, meeting data/recordings, files, client verification, Portal requests, feedback, invoices, Brand Mail, search, audit events, caches, queues, analytics, backups and provider copies, identify source of truth, tenant scope, owner, access, retention, export and deletion.
+
+- Enforce tenant authorization server-side on every request, file access, search result, export, notification, background job and provider webhook.
+- Use least-privileged service/database roles. Use/test strong row/tenant policies where supported. Never rely on UI filtering alone.
+- Encrypt traffic and stored data through existing managed infrastructure. Keep keys/provider credentials out of source, client bundles and logs.
+- Maintain append-only or tamper-resistant audit history for role changes, invites, codes, access changes, exports/deletions, approvals, invoices, domain setup, provider sends and privileged support. Redact content/secrets.
+- Provide scoped export, correction and deletion workflows, accounting for shared content, legal holds, provider copies, indexes, caches and backup expiry. Explain deletion; don’t promise instant removal from immutable backups.
+- Use idempotent commands and durable outbox/events for external effects such as email/workflow sync.
+- Back up database, files/objects, configuration references and migration state. Protect backup credentials separately.
+- Restore in isolation. Verify counts, references, permissions, files, invoice PDFs, audit history and representative journeys.
+- Version every schema/storage migration. Use additive expand/backfill/reconcile/switch/contract; backfills resumable/idempotent. Set abort criteria for locks, latency, errors and failed reconciliation.
+- Never reset/truncate/delete user data as a shortcut. If preservation cannot be proven, stop and report the blocker.
+
+SECURITY, PRIVACY AND OPERATIONS
+
+Threat-model account takeover, broken object authorization, tenant crossover, invite/code replay, admin misuse, unsafe uploads, XSS/CSRF/SSRF/injection, provider/webhook abuse, email reputation, exports, backups, dependencies and operator mistakes.
+
+Implement/verify secure authentication/recovery, rate limits, session revocation, MFA for AGW/admin and workspace Owners where supported, CSRF/XSS/injection/upload protections, webhook signature/replay protection, dependency/secret scanning, least-privileged time-limited audited AGW support, privacy-safe telemetry and incident runbooks.
+
+Never log message bodies, passwords, raw invite/client codes, secrets, provider tokens, invoice contents or private feedback. Update Privacy/Terms to match actual code, providers, retention and user choices. Never claim certification, compliance, residency, encryption, deletion or availability without verified support.
+
+TESTING REQUIREMENTS
+
+Add/update tests and run them.
+
+Unit/integration: workspace cap/concurrent invites; roles/memberships; valid, invalid, wrong-workspace, expired, revoked and redeemed codes; Portal loading/empty/error regression; sign-in callback/cancel/error/guest; Chat persistence/order/retries/duplicates; Keep visibility; room create/join/waiting/expiry/revocation; search privacy; Brand Mail domain/DNS/provider/webhooks/quotas/isolation; feedback visibility/version/comments/attachments/approvals/testimonial consent; invoice calculations/numbering/immutability/PDF/access; interrupted migration/reconciliation/rollback; export/deletion and restore.
+
+Authorization/negative tests: anonymous, guest, unverified, verified, removed, suspended, Viewer, Member, Editor, Admin, Owner, AGW operator. Attempt cross-workspace access via IDs, URLs, payloads, filters, files, signed links, webhooks and jobs. Deny by default without revealing another tenant’s objects.
+
+End-to-end/accessibility: synthetic or masked users; signup/workspace/invites/switching, Chat, Keep, Rooms, Portal, Search, AGW code, Brand Mail, feedback and invoices; keyboard/focus/labels/contrast/screen-reader/reflow/responsive behavior.
+
+Load/recovery: approved staging only, no unbounded/destructive production tests. Base workload on analytics or owner-approved forecast; invent no capacity. Test baseline, steady, ramp-to-saturation, spike, soak, recovery; workspace skew, chat, search, files, invite/email events, video, reconnects, queue pressure, provider/database failure, revoked roles and restore/migration under representative load where safe. Measure journey success, errors, latency percentiles, throughput, queue/index lag, resource saturation, message correctness, reconnects, video join/time-to-media and recovery. Set thresholds after baseline; document headroom and stop conditions.
+
+PHASED EXECUTION ORDER
+
+1. Audit/baseline: verify repository, deployment, providers, data and tests; create evidence table and issue list.
+2. P0 stability/access: fix Portal/sign-in; define account/workspace/client-code model; harden authorization, cap, invites and AGW verification; add audit/safe migrations.
+3. Core data/operations: backups/restore, audit, retention/deletion, monitoring, secrets and incident runbooks.
+4. Existing modules: complete Portal, Chat, Keep, Rooms/video, settings and Search without losing data; correct copy.
+5. Feedback workflow: forms, threads, files, immutable approval versions, consent and AGW sync.
+6. Brand Mail: persistent tenant-scoped config, approved real provider, DNS verification, brand kit, signature, composer, safe AI polish, notes, sending and delivery events. Keep mailbox-hosting claims accurate.
+7. Invoices: lifecycle, calculations, immutable documents, PDF, secure delivery and reviewed tax rules.
+8. Hardening/release: security, accessibility, migration, load, restore, rollback and incident exercises; controlled beta before public promotion.
+
+Keep new modules behind flags. A disabled flag is not implementation. A mock/preview must be unmistakably non-production. If provider credentials, domain, DNS or external setup are unavailable, don’t fake or hardcode it; complete safe work, keep the integration disabled or honestly marked configuration-required, and list exact non-secret setup needed.
+
+Do not make destructive production changes, deploy to production, send real customer email or alter live customer data without explicit owner approval and an approved staging/release process.
+
+GO/NO-GO CRITERIA
+
+Broad promotion is blocked until Portal/sign-in work; core journeys pass across signed-out, guest, ordinary and verified-client states; cross-tenant tests pass; data-preserving migration and restore are evidenced; Brand Mail uses a real configured provider and accurately describes hosting; approvals bind to exact versions; invoices are immutable and reviewed for supported tax markets; load limits are measured; monitoring, incident owners and rollback exist; and Privacy/Terms/marketing claims match implementation.
+
+REQUIRED FINAL HANDOFF
+
+Report what was inspected and unknown; verified module status vs owner assessment; changed files/key decisions; migration IDs and preservation/rollback steps; exact test results; load/restore/security evidence with measured limits; non-secret dependencies; risks and owner decisions; and recommendation: ready for staging, limited beta, or not ready for promotion.
+
+Do not claim completion unless relevant end-to-end tests and operational gates pass.
+
+

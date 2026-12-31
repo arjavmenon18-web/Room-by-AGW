@@ -15,11 +15,15 @@ import { ChatView } from './components/views/ChatView';
 import { KeepView } from './components/views/KeepView';
 import { RoomsView } from './components/views/RoomsView';
 import { PortalView } from './components/views/PortalView';
+import { BrandMailView } from './components/views/BrandMailView';
+import { FeedbackView } from './components/views/FeedbackView';
+import { InvoicesView } from './components/views/InvoicesView';
 import { LegalView } from './components/views/LegalView';
 import { UnifiedSearchModal } from './components/modals/UnifiedSearchModal';
 import { RoomRecapModal } from './components/modals/RoomRecapModal';
+import { FloatingBottomDock } from './components/FloatingBottomDock';
 
-function parseRoute(pathname: string, search: string): { type: 'home' | 'join' | 'room' | 'chat' | 'keep' | 'rooms' | 'portal' | 'privacy' | 'terms' | 'unknown'; code?: string } {
+function parseRoute(pathname: string, search: string): { type: 'home' | 'join' | 'room' | 'chat' | 'keep' | 'rooms' | 'portal' | 'feedback' | 'invoices' | 'mail' | 'privacy' | 'terms' | 'unknown'; code?: string } {
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
 
   if (cleanPath === '/') {
@@ -35,6 +39,9 @@ function parseRoute(pathname: string, search: string): { type: 'home' | 'join' |
   if (cleanPath === '/keep') return { type: 'keep' };
   if (cleanPath === '/rooms') return { type: 'rooms' };
   if (cleanPath === '/portal') return { type: 'portal' };
+  if (cleanPath === '/feedback' || cleanPath === '/approvals') return { type: 'feedback' };
+  if (cleanPath === '/invoices') return { type: 'invoices' };
+  if (cleanPath === '/mail' || cleanPath === '/brand-mail') return { type: 'mail' };
   if (cleanPath === '/privacy' || cleanPath === '/privacy-policy') return { type: 'privacy' };
   if (cleanPath === '/terms' || cleanPath === '/terms-of-service') return { type: 'terms' };
 
@@ -83,6 +90,12 @@ const AppContent: React.FC = () => {
       setView('rooms');
     } else if (route.type === 'portal') {
       setView('portal');
+    } else if (route.type === 'feedback') {
+      setView('feedback');
+    } else if (route.type === 'invoices') {
+      setView('invoices');
+    } else if (route.type === 'mail') {
+      setView('mail');
     } else if (route.type === 'privacy') {
       setView('privacy');
     } else if (route.type === 'terms') {
@@ -105,6 +118,12 @@ const AppContent: React.FC = () => {
         setView('rooms');
       } else if (route.type === 'portal') {
         setView('portal');
+      } else if (route.type === 'feedback') {
+        setView('feedback');
+      } else if (route.type === 'invoices') {
+        setView('invoices');
+      } else if (route.type === 'mail') {
+        setView('mail');
       } else if (route.type === 'privacy') {
         setView('privacy');
       } else if (route.type === 'terms') {
@@ -135,15 +154,14 @@ const AppContent: React.FC = () => {
   }, []);
 
   const showSettings = isSettingsOpen || view === 'settings';
+  const showDock = view !== 'meeting' && view !== 'pre-join' && view !== 'waiting-room';
 
   return (
-    <div className={`min-h-screen font-sans antialiased selection:bg-[#148b94]/20 selection:text-[#1a1917] transition-colors duration-200 ${
+    <div className={`min-h-screen font-sans antialiased selection:bg-[#1A7A7E]/20 selection:text-[#10383A] transition-colors duration-200 ${
       atmosphere === 'obsidian'
-        ? 'bg-[#141312] text-[#eae5dc]'
-        : atmosphere === 'studio'
-        ? 'bg-[#f7f6f3] text-[#141312]'
-        : 'bg-[#faf8f5] text-[#1a1917]'
-    }`}>
+        ? 'bg-[#111515] text-[#EAE6DC]'
+        : 'bg-[#F6F3EC] text-[#10383A]'
+    } ${showDock ? 'pb-20 sm:pb-24' : ''}`}>
       {/* Header displayed on non-meeting views */}
       {view !== 'meeting' && (
         <Header 
@@ -168,6 +186,12 @@ const AppContent: React.FC = () => {
       {view === 'rooms' && <RoomsView />}
 
       {view === 'portal' && <PortalView />}
+
+      {view === 'feedback' && <FeedbackView />}
+
+      {view === 'invoices' && <InvoicesView />}
+
+      {view === 'mail' && <BrandMailView />}
 
       {view === 'privacy' && <LegalView page="privacy" />}
 
@@ -208,6 +232,9 @@ const AppContent: React.FC = () => {
           }}
         />
       )}
+
+      {/* Centered Floating Bottom Pill Dock */}
+      {showDock && <FloatingBottomDock />}
 
       {/* Global Unified Search Modal (⌘K) */}
       <UnifiedSearchModal

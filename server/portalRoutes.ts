@@ -7,32 +7,14 @@ import express from 'express';
 import type { Response } from 'express';
 import {
   createOptionalAuthMiddleware,
+  createRateLimiter,
   createRequireAuthMiddleware,
   verifyFirebaseIdToken,
   type AuthedRequest,
   type TokenVerifier,
 } from './auth';
 import { PortalError, PortalStore, portalStore } from './portal';
-
-// Lightweight per-IP sliding window rate limiter for public endpoints
-function createRateLimiter(maxRequests: number, windowMs: number) {
-  const buckets = new Map<string, number[]>();
-  return (req: express.Request, res: Response, next: express.NextFunction) => {
-    const ip = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
-    const now = Date.now();
-    const list = (buckets.get(ip) || []).filter((ts) => now - ts < windowMs);
-    if (list.length >= maxRequests) {
-      return res.status(429).json({
-        success: false,
-        code: 'RATE_LIMITED',
-        error: 'Too many requests. Please try again shortly.',
-      });
-    }
-    list.push(now);
-    buckets.set(ip, list);
-    next();
-  };
-}
+import { getServerFeatureFlags } from './featureFlags';
 
 function handlePortalError(res: Response, err: unknown) {
   if (err instanceof PortalError) {
@@ -62,6 +44,30 @@ export function createPortalRouter(options?: {
   const onboardingLimiter = createRateLimiter(12, 15 * 60 * 1000);
   const inviteAcceptLimiter = createRateLimiter(20, 15 * 60 * 1000);
   const registerCompanyLimiter = createRateLimiter(8, 15 * 60 * 1000);
+  const agwCodeRedeemLimiter = createRateLimiter(10, 15 * 60 * 1000);
+
+  // Public feature flags & honest AGW availability status (no PII leaked)
+  router.get('/features', (_req, res: Response) => {
+    res.json({ success: true, features: getServerFeatureFlags() });
+  });
+
+  router.get('/agw-availability', (_req, res: Response) => {
+    try {
+      res.json({ success: true, ...store.getAgwAvailability() });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.patch('/staff/availability', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const { availability } = req.body || {};
+      const user = store.updateStaffAvailability(req.actor!, availability);
+      res.json({ success: true, availability: user.availability });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
 
   // Identity & scoped workspace bootstrap
   router.get('/me', optionalAuth, (req: AuthedRequest, res: Response) => {
@@ -419,6 +425,101 @@ export function createPortalRouter(options?: {
   router.get('/notifications', requireAuth, (req: AuthedRequest, res: Response) => {
     try {
       res.json({ success: true, notifications: store.getNotifications(req.actor!) });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  // AGW Client Verification Codes (strictly distinct from Room meeting codes)
+  router.post('/admin/agw-codes', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const result = store.issueAgwVerificationCode(req.actor!, req.body || {});
+      res.status(201).json({ success: true, ...result });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.get('/admin/agw-codes', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      res.json({ success: true, codes: store.listAgwVerificationCodes(req.actor!) });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.post('/admin/agw-codes/:codeId/revoke', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const code = store.revokeAgwVerificationCode(req.actor!, req.params.codeId);
+      res.json({ success: true, code });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.post('/admin/workspaces/:workspaceId/agw-revoke', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const workspace = store.revokeAgwClientAccess(req.actor!, req.params.workspaceId);
+      res.json({ success: true, workspace });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.post('/agw-codes/redeem', agwCodeRedeemLimiter, requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const { workspaceId, code } = req.body || {};
+      const result = store.redeemAgwVerificationCode(req.actor!, workspaceId, code);
+      res.json({ success: true, ...result });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  // Optional Unlisted Public Profiles (default unlisted; field-level opt-in)
+  router.get('/profile', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      res.json({ success: true, profile: store.getMyPublicProfile(req.actor!) });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.put('/profile', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      res.json({ success: true, profile: store.updateMyPublicProfile(req.actor!, req.body || {}) });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.get('/profiles/:slug', (req: express.Request, res: Response) => {
+    try {
+      const profile = store.getPublicProfileBySlug(req.params.slug);
+      if (!profile) {
+        return res.status(404).json({ success: false, code: 'PROFILE_NOT_FOUND', error: 'Profile not found or unlisted.' });
+      }
+      res.json({ success: true, profile });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  // Workspace Export & Confirmed Deletion Request
+  router.get('/workspaces/:workspaceId/export', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const data = store.exportWorkspaceData(req.actor!, req.params.workspaceId);
+      res.json({ success: true, export: data });
+    } catch (err) {
+      handlePortalError(res, err);
+    }
+  });
+
+  router.post('/workspaces/:workspaceId/delete-request', requireAuth, (req: AuthedRequest, res: Response) => {
+    try {
+      const { confirmName } = req.body || {};
+      const result = store.requestWorkspaceDeletion(req.actor!, req.params.workspaceId, confirmName);
+      res.json({ success: true, ...result });
     } catch (err) {
       handlePortalError(res, err);
     }

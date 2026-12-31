@@ -400,8 +400,83 @@ async function run() {
     });
 
     // ------------------------------------------------------------------
-    // 6. Scoped announcements, preview counts, zero audience leakage, private replies
+    // 6. AGW Verification Code Lifecycle + Scoped Announcements (verified clients only)
     // ------------------------------------------------------------------
+    await test('AGW verification code lifecycle: format, hash-only, Room code rejected, brand hint check, single-use, revocation', async () => {
+      // Room meeting code must be strictly rejected
+      const wrongCred = await api('POST', '/agw-codes/redeem', 'clientA', {
+        workspaceId: wsAId,
+        code: 'Room-agw-1234',
+      });
+      assert.equal(wrongCred.status, 400);
+      assert.equal(wrongCred.body.code, 'WRONG_CREDENTIAL_TYPE');
+
+      // Issue code for Brand Alpha with target brand hint
+      const issuedA = await api('POST', '/admin/agw-codes', 'owner', {
+        label: 'Brand Alpha Engagement',
+        targetBrandHint: 'Brand Alpha',
+        expiresInHours: 48,
+      });
+      assert.equal(issuedA.status, 201);
+      assert.match(issuedA.body.rawCode, /^AGW-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+      assert.equal('codeHash' in issuedA.body.code, false);
+
+      // Listing codes never leaks rawCode or codeHash
+      const listRes = await api('GET', '/admin/agw-codes', 'owner');
+      assert.equal(listRes.status, 200);
+      assert.equal(JSON.stringify(listRes.body).includes(issuedA.body.rawCode), false);
+      assert.equal(JSON.stringify(listRes.body).includes('codeHash'), false);
+
+      // Wrong workspace fails brand hint check
+      const mismatch = await api('POST', '/agw-codes/redeem', 'clientB', {
+        workspaceId: wsBId,
+        code: issuedA.body.rawCode,
+      });
+      assert.equal(mismatch.status, 403);
+      assert.equal(mismatch.body.code, 'WORKSPACE_MISMATCH');
+
+      // Redeem for Brand Alpha succeeds
+      const redeemA = await api('POST', '/agw-codes/redeem', 'clientA', {
+        workspaceId: wsAId,
+        code: issuedA.body.rawCode,
+      });
+      assert.equal(redeemA.status, 200);
+      assert.equal(redeemA.body.workspace.agwVerified, true);
+      assert.equal(redeemA.body.workspace.agwChannelActive, true);
+
+      // Re-use fails with 409
+      const reuse = await api('POST', '/agw-codes/redeem', 'clientA', {
+        workspaceId: wsAId,
+        code: issuedA.body.rawCode,
+      });
+      assert.equal(reuse.status, 409);
+      assert.equal(reuse.body.code, 'CODE_ALREADY_USED');
+
+      // Issue and redeem code for Brand Beta too (so both are verified for announcement tests)
+      const issuedB = await api('POST', '/admin/agw-codes', 'owner', {
+        label: 'Brand Beta Engagement',
+        targetBrandHint: 'Brand Beta',
+      });
+      assert.equal(issuedB.status, 201);
+      const redeemB = await api('POST', '/agw-codes/redeem', 'clientB', {
+        workspaceId: wsBId,
+        code: issuedB.body.rawCode,
+      });
+      assert.equal(redeemB.status, 200);
+
+      // Issue a third code and revoke it before redemption
+      const issuedC = await api('POST', '/admin/agw-codes', 'owner', { label: 'Unused Revoked' });
+      assert.equal(issuedC.status, 201);
+      const revC = await api('POST', `/admin/agw-codes/${issuedC.body.code.id}/revoke`, 'owner');
+      assert.equal(revC.status, 200);
+      assert.equal(revC.body.code.status, 'revoked');
+
+      // Raw verification codes must never appear in audit logs
+      const audit = await api('GET', '/admin/audit?limit=100', 'owner');
+      assert.equal(JSON.stringify(audit.body.events).includes(issuedA.body.rawCode), false);
+      assert.equal(JSON.stringify(audit.body.events).includes(issuedB.body.rawCode), false);
+    });
+
     await test('Announcements preview accurately, hide recipients from clients, and scope replies privately', async () => {
       const previewAll = await api('POST', '/admin/announcements/preview', 'owner', {
         audienceType: 'all_active_brands',
@@ -611,63 +686,170 @@ async function run() {
       assert.equal(assigned.body.record.assignedWorkspaceId, wsAId);
     });
 
-    await test('Company self-registration opens private two-way thread with AGW and isolates other clients', async () => {
+    // ------------------------------------------------------------------
+    // 10. General brand self-registration is PRIVATE by default (NOT auto-connected to AGW)
+    // ------------------------------------------------------------------
+    let privateWsId = '';
+    await test('Self-registered general brand is NOT auto-added to AGW, receives no AGW broadcasts, and enforces 10-person cap', async () => {
       const reg = await api('POST', '/register-company', 'stranger', {
-        companyName: 'New Client Studio',
-        brandName: 'Client Studio',
+        companyName: 'Independent Studio LLC',
+        brandName: 'Indie Studio',
         contactName: 'Taylor',
-        introMessage: 'PrivateHelloMessage777',
+        introMessage: 'PrivateFounderNote777',
       });
       assert.equal(reg.status, 201);
-      const newWsId = reg.body.workspace.id;
-      assert(newWsId);
-      assert.equal(reg.body.initialMessage.content, 'PrivateHelloMessage777');
+      privateWsId = reg.body.workspace.id;
+      assert(privateWsId);
+      assert.equal(reg.body.workspace.agwVerified, false);
+      assert.equal(reg.body.workspace.agwChannelActive, false);
+      assert.equal(reg.body.workspace.memberLimit, 10);
 
-      // AGW owner immediately sees the company in /inbox with 1 unread message
+      // AGW owner MUST NOT see the general brand in /inbox or read its messages
       const ownerInbox = await api('GET', '/inbox', 'owner');
       assert.equal(ownerInbox.status, 200);
-      const ownerThread = ownerInbox.body.threads.find((t: any) => t.workspace.id === newWsId);
-      assert(ownerThread);
-      assert.equal(ownerThread.unreadCount, 1);
+      assert.equal(ownerInbox.body.threads.some((t: any) => t.workspace.id === privateWsId), false);
+      const ownerRead = await api('GET', `/workspaces/${privateWsId}/messages`, 'owner');
+      assert.equal(ownerRead.status, 403);
 
-      // Client A cannot see or access the new company's inbox or messages
-      const clientAInbox = await api('GET', '/inbox', 'clientA');
-      assert.equal(clientAInbox.body.threads.some((t: any) => t.workspace.id === newWsId), false);
-      const clientARead = await api('GET', `/workspaces/${newWsId}/messages`, 'clientA');
-      assert.equal(clientARead.status, 403);
-      const clientASend = await api('POST', `/workspaces/${newWsId}/messages`, 'clientA', {
-        content: 'Unauthorized intrusion',
+      // Broadcast to all_active_brands MUST exclude unverified general brands
+      const previewAll = await api('POST', '/admin/announcements/preview', 'owner', {
+        audienceType: 'all_active_brands',
+        targetIds: [],
       });
-      assert.equal(clientASend.status, 403);
+      assert.equal(previewAll.body.preview.workspaceNames.some((w: any) => w.id === privateWsId), false);
 
-      // Owner reads & replies + sends a video room invite
-      const ownerRead = await api('POST', `/workspaces/${newWsId}/messages/read`, 'owner');
-      assert.equal(ownerRead.status, 200);
-      assert.equal(ownerRead.body.updated, 1);
+      // Client A also cannot touch Indie Studio
+      const clientARead = await api('GET', `/workspaces/${privateWsId}/messages`, 'clientA');
+      assert.equal(clientARead.status, 403);
 
-      const ownerReply = await api('POST', `/workspaces/${newWsId}/messages`, 'owner', {
-        content: 'Welcome aboard from AGW!',
+      // 10-person workspace cap: founder occupies seat 1; invite 9 more (seats 2..10), 11th rejected
+      for (let i = 2; i <= 10; i++) {
+        const inv = await api('POST', '/invitations', 'stranger', {
+          email: `member${i}@indie.example`,
+          scopeType: 'workspace',
+          scopeId: privateWsId,
+          actorType: 'client',
+          role: 'member',
+        });
+        assert.equal(inv.status, 201, `Invite #${i} should succeed`);
+      }
+      const eleventh = await api('POST', '/invitations', 'stranger', {
+        email: 'member11@indie.example',
+        scopeType: 'workspace',
+        scopeId: privateWsId,
+        actorType: 'client',
+        role: 'viewer',
+      });
+      assert.equal(eleventh.status, 409);
+      assert.equal(eleventh.body.code, 'WORKSPACE_MEMBER_LIMIT');
+
+      // Now redeem a valid AGW code on Indie Studio and confirm AGW channel opens, then revoke it immediately
+      const code = await api('POST', '/admin/agw-codes', 'owner', {
+        label: 'Indie Studio Upgrade',
+        targetBrandHint: 'Indie Studio',
+      });
+      assert.equal(code.status, 201);
+      const red = await api('POST', '/agw-codes/redeem', 'stranger', {
+        workspaceId: privateWsId,
+        code: code.body.rawCode,
+      });
+      assert.equal(red.status, 200);
+      assert.equal(red.body.workspace.agwVerified, true);
+
+      // Owner now has scoped AGW channel access
+      const ownerMsg = await api('POST', `/workspaces/${privateWsId}/messages`, 'owner', {
+        content: 'Welcome after verification!',
         kind: 'message',
       });
-      assert.equal(ownerReply.status, 201);
-      assert.equal(ownerReply.body.message.senderType, 'agw_staff');
+      assert.equal(ownerMsg.status, 201);
 
-      const ownerCall = await api('POST', `/workspaces/${newWsId}/messages`, 'owner', {
-        content: 'Hop into our call',
-        kind: 'room_invite',
-        roomId: 'Room-agw-1122',
+      // Revoking AGW client access removes badge & blocks AGW staff immediately
+      const revoked = await api('POST', `/admin/workspaces/${privateWsId}/agw-revoke`, 'owner');
+      assert.equal(revoked.status, 200);
+      assert.equal(revoked.body.workspace.agwVerified, false);
+      const ownerAfterRevoke = await api('GET', `/workspaces/${privateWsId}/messages`, 'owner');
+      assert.equal(ownerAfterRevoke.status, 403);
+    });
+
+    // ------------------------------------------------------------------
+    // 11. Optional Unlisted Public Profile + Workspace Export & Deletion
+    // ------------------------------------------------------------------
+    await test('Public profile defaults to unlisted, exposes only opted-in fields, and never leaks email or memberships', async () => {
+      const def = await api('GET', '/profile', 'stranger');
+      assert.equal(def.status, 200);
+      assert.equal(def.body.profile.visibility, 'unlisted');
+
+      const upd = await api('PUT', '/profile', 'stranger', {
+        visibility: 'public',
+        slug: 'taylor-indie',
+        displayName: 'Taylor Indie',
+        bio: 'Independent founder',
+        roleLine: 'Founder at Indie Studio',
+        showDisplayName: true,
+        showBio: true,
+        showRoleLine: false,
       });
-      assert.equal(ownerCall.status, 201);
-      assert.equal(ownerCall.body.message.roomId, 'Room-agw-1122');
+      assert.equal(upd.status, 200);
 
-      // Registering client sees all 3 messages in their thread
-      const clientMsgs = await api('GET', `/workspaces/${newWsId}/messages`, 'stranger');
-      assert.equal(clientMsgs.status, 200);
-      assert.equal(clientMsgs.body.messages.length, 3);
+      const pub = await api('GET', '/profiles/taylor-indie');
+      assert.equal(pub.status, 200);
+      assert.equal(pub.body.profile.displayName, 'Taylor Indie');
+      assert.equal(pub.body.profile.bio, 'Independent founder');
+      assert.equal('roleLine' in pub.body.profile, false);
+      assert.equal('email' in pub.body.profile, false);
+      assert.equal('workspaces' in pub.body.profile, false);
 
-      // Private message body must never appear in audit logs
-      const audit = await api('GET', '/admin/audit?limit=100', 'owner');
-      assert.equal(JSON.stringify(audit.body.events).includes('PrivateHelloMessage777'), false);
+      // Switching back to unlisted immediately returns 404
+      await api('PUT', '/profile', 'stranger', { visibility: 'unlisted', slug: 'taylor-indie' });
+      const hidden = await api('GET', '/profiles/taylor-indie');
+      assert.equal(hidden.status, 404);
+    });
+
+    await test('Workspace owner can export JSON and request deletion only with exact name confirmation', async () => {
+      const exp = await api('GET', `/workspaces/${privateWsId}/export`, 'stranger');
+      assert.equal(exp.status, 200);
+      assert.equal(exp.body.export.workspace.id, privateWsId);
+
+      // Non-owner cannot export or delete
+      const badExp = await api('GET', `/workspaces/${privateWsId}/export`, 'clientA');
+      assert.equal(badExp.status, 403);
+
+      // Wrong confirmation name rejected
+      const wrongDel = await api('POST', `/workspaces/${privateWsId}/delete-request`, 'stranger', {
+        confirmName: 'Wrong Name',
+      });
+      assert.equal(wrongDel.status, 400);
+
+      // Exact confirmation disables workspace immediately
+      const okDel = await api('POST', `/workspaces/${privateWsId}/delete-request`, 'stranger', {
+        confirmName: 'Indie Studio',
+      });
+      assert.equal(okDel.status, 200);
+
+      const afterDel = await api('GET', `/workspaces/${privateWsId}/summary`, 'stranger');
+      assert.equal(afterDel.status, 403);
+    });
+
+    await test('Feature flags and honest AGW availability endpoints work without exposing private data', async () => {
+      const flags = await api('GET', '/features');
+      assert.equal(flags.status, 200);
+      assert.equal(flags.body.features.workspaces.stage, 'live');
+      assert.equal(flags.body.features.agwVerification.stage, 'live');
+      assert.equal(flags.body.features.brandMail.stage, 'planned');
+      assert.equal(flags.body.features.approvals.stage, 'beta');
+      assert.equal(flags.body.features.approvals.enabled, true);
+      assert.equal(flags.body.features.invoices.enabled, true);
+      assert.equal(flags.body.features.invoices.stage, 'beta');
+      assert.equal(flags.body.features.clientFeedback.enabled, true);
+      assert.equal(flags.body.features.clientFeedback.stage, 'beta');
+      assert.equal(flags.body.features.expandedUtilities.enabled, false);
+      assert.equal(flags.body.features.expandedUtilities.stage, 'planned');
+
+      const avail = await api('GET', '/agw-availability');
+      assert.equal(avail.status, 200);
+      assert.equal(typeof avail.body.note, 'string');
+      assert.equal(typeof avail.body.headline, 'string');
+      assert.equal(/does not offer guaranteed 24\/7/i.test(avail.body.note), true);
     });
 
     console.log(`\nALL ${passed} SECURITY & ISOLATION TESTS PASSED`);
